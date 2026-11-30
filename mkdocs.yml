@@ -8,7 +8,8 @@ nav:
   - Home: index.md
   - Devices: 
     - iRecorder: iRecorder.md
-    - iSense: iSense.md
+    - iSensysS: iSensysS.md
+    - iSensysC: iSensysC.md
     - iFocus: iFocus.md
     - DFocus: DFocus.md
     - eConAlpha: eConAlpha.md

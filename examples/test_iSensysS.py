@@ -17,7 +17,7 @@ pip install econexg
 
 
 if __name__ == "__main__":
-    from eConEXG import iSense
+    from eConEXG import iSensysS as iSense
     import time
 
     """

@@ -3,6 +3,10 @@
 This file contains tracks the changes landing in eConEXG. 
 <!-- released start -->
 
+### 0.2.6
+* **Add** Embedded the iSensys-C to the eConEXG.
+* **Change** iSense to iSensysS
+
 ### 0.2.5
 * **Add** Embedded the DFocus SDK to the eConEXG.
 * **Update** Standardize the LSL transmission process of EXG signal devices.

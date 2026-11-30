@@ -24,7 +24,7 @@ class iSense(Thread):
         from .data_parser import Parser
         from .dev_socket import iSenseUSB
 
-        print("initing iSense")
+        print("initing iSensysS")
         super().__init__(daemon=True)
         if fs not in self.get_available_frequency():
             raise ValueError(
@@ -50,7 +50,7 @@ class iSense(Thread):
 
     @staticmethod
     def get_available_frequency() -> list:
-        """Get available sample frequencies of iSense devices.
+        """Get available sample frequencies of iSensysS devices.
         Returns:
             Available sample frequencies in Hz.
         """
@@ -179,7 +179,7 @@ class iSense(Thread):
         self.chs_index = [i for i in chs_info.keys()] + [136]
         self._lsl_stream = lslSender(
             chs_info,
-            "iSense",
+            "iSensysS",
             "BioSignal",
             self.fs,
             with_trigger=True,
@@ -222,7 +222,7 @@ class iSense(Thread):
         except Exception:
             pass
         self.__status = self.Dev.TERMINATE
-        print("iSense disconnected")
+        print("iSensysS disconnected")
 
     def __recv_data(self, imp_mode=True):
         self.__parser.imp_flag = imp_mode
@@ -265,7 +265,7 @@ class iSense(Thread):
         self.__save_data.put(None)
         while self.__save_data.get() is not None:
             continue
-        print(f"iSense data thread closed. {datetime.now()}")
+        print(f"iSensysS data thread closed. {datetime.now()}")
 
     def __idle_state(self):
         timestamp = time.time()

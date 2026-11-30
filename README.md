@@ -33,7 +33,8 @@ Example code can be found in [examples](https://github.com/Niantong-Intelligence
 ## Platform Support
 | Hardware         | Windows| macOS | Linux  |
 |:-----------------|:---------:|:--------:|:------:|
-| iSense USB       |✓|✓|✓|
+| iSensysC Web     |✓|✓|✓|
+| iSensysS USB     |✓|✓|✓|
 | iRecorder USB    |✓|✓|✓|
 | iRecorder W8\|16 |✓|𐄂|𐄂|
 | iRecorder W32    |✓|✓|✓|
