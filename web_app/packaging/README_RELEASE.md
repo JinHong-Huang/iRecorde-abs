@@ -9,7 +9,7 @@
 2. 程序会自动寻找空闲端口并打开默认浏览器访问控制台。
 3. 使用完毕后可点击页面右上角 **「退出软件」** 安全关闭服务并释放串口/USB 设备。
 
-### Linux (amd64, Ubuntu 22.04+ / Debian 12+)
+### Linux (amd64 / arm64, Ubuntu 22.04+ / Debian 12+)
 1. 解压压缩包，首次连接真实硬件前请配置串口与 USB 权限（仅需一次）：
    ```bash
    chmod +x eConEXG-Web install_udev_rules.sh

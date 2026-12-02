@@ -82,11 +82,19 @@ for lib_name in _os_libs:
         binaries.append((str(lib_file), "eConEXG/iSensysS"))
 
 if platform.system() == "Linux":
-    candidates = [
-        "/usr/lib/x86_64-linux-gnu/libusb-1.0.so.0",
-        "/lib/x86_64-linux-gnu/libusb-1.0.so.0",
-        "/usr/lib64/libusb-1.0.so.0",
-    ]
+    arch = platform.machine().lower()
+    if arch in ("aarch64", "arm64"):
+        candidates = [
+            "/usr/lib/aarch64-linux-gnu/libusb-1.0.so.0",
+            "/lib/aarch64-linux-gnu/libusb-1.0.so.0",
+            "/usr/lib64/libusb-1.0.so.0",
+        ]
+    else:
+        candidates = [
+            "/usr/lib/x86_64-linux-gnu/libusb-1.0.so.0",
+            "/lib/x86_64-linux-gnu/libusb-1.0.so.0",
+            "/usr/lib64/libusb-1.0.so.0",
+        ]
     found = ctypes.util.find_library("usb-1.0")
     if found and os.path.isabs(found):
         candidates.insert(0, found)
