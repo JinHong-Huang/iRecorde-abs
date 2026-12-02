@@ -6,11 +6,7 @@ import os
 import platform
 from pathlib import Path
 
-from PyInstaller.utils.hooks import (
-    collect_binaries,
-    collect_data_files,
-    collect_submodules,
-)
+from PyInstaller.utils.hooks import collect_all
 
 REPO_ROOT = Path(SPECPATH).resolve().parent.parent
 SRC_DIR = REPO_ROOT / "src"
@@ -53,15 +49,37 @@ hiddenimports = [
     "web_app.backend.adapters.exg_serial",
     "web_app.backend.adapters.isensys",
     "web_app.backend.adapters.triggerbox",
+    "eConEXG.iRecorder.physical_interface.bt",
+    "eConEXG.iRecorder.physical_interface.bt_linux",
+    "eConEXG.iRecorder.physical_interface.bt_macos",
+    "eConEXG.iRecorder.physical_interface.wifi_linux",
+    "eConEXG.iRecorder.physical_interface.wifi_macos",
+    "eConEXG.iRecorder.physical_interface.wifi_windows",
+    "eConEXG.iRecorder.physical_interface.com",
+    "eConEXG.iRecorder.physical_interface.device_socket",
 ]
 
 for pkg in ["eConEXG", "pylsl", "pyedflib"]:
     try:
-        binaries += collect_binaries(pkg)
-        datas += collect_data_files(pkg)
-        hiddenimports += collect_submodules(pkg)
+        pkg_datas, pkg_binaries, pkg_hidden = collect_all(pkg)
+        datas += pkg_datas
+        binaries += pkg_binaries
+        hiddenimports += pkg_hidden
     except Exception:
         pass
+
+# Explicitly guarantee iSensysS native libraries for the target OS are bundled
+_isensyss_dir = SRC_DIR / "eConEXG" / "iSensysS"
+_existing_bins = {Path(b[0]).name for b in binaries}
+_os_libs = {
+    "Linux": ["transform.so"],
+    "Windows": ["transform.dll", "libusb-1.0.dll"],
+    "Darwin": ["transform.dylib", "libusb-1.0.dylib"],
+}.get(platform.system(), [])
+for lib_name in _os_libs:
+    lib_file = _isensyss_dir / lib_name
+    if lib_file.is_file() and lib_name not in _existing_bins:
+        binaries.append((str(lib_file), "eConEXG/iSensysS"))
 
 if platform.system() == "Linux":
     candidates = [
