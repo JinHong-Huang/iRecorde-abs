@@ -83,8 +83,12 @@ class iRecorder(Thread):
         start = time.time()
         while time.time() - start < duration:
             time.sleep(0.5)
+        if self.__interface.is_alive():
+            self.__interface.stop()
+            self.__interface.join()
+        devs = self.get_devs()
         self.__finish_search()
-        return self.get_devs()
+        return devs
 
     def get_devs(self, verbose: bool = False) -> list:
         """
@@ -202,6 +206,12 @@ class iRecorder(Thread):
             self.start()
         except Exception as e:
             self.__error_message = "Device connection failed."
+            if self.dev is not None:
+                try:
+                    self.dev.close_socket()
+                except Exception:
+                    pass
+                self.dev = None
             self.__finish_search()
             raise e
 
@@ -350,6 +360,12 @@ class iRecorder(Thread):
                 time.sleep(0.01)
         if self.is_alive():
             self.join()
+        if self.dev is not None:
+            try:
+                self.dev.close_socket()
+            except Exception:
+                pass
+            self.dev = None
 
     def get_packet_drop_times(self) -> int:
         """

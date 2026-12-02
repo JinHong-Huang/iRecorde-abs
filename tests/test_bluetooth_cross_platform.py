@@ -38,7 +38,14 @@ from eConEXG.iRecorder.physical_interface.bt_macos import (  # noqa: E402
     btMacOS,
     filter_macos_bt_ports,
 )
+from eConEXG.iRecorder.physical_interface.bt_macos_bridge import (  # noqa: E402
+    extract_mac_from_port_name,
+    parse_macos_bt_target,
+    parse_system_profiler_bluetooth,
+    to_iobluetooth_addr,
+)
 from eConEXG.iRecorder.physical_interface.device_socket import (  # noqa: E402
+    bluetooth_macos_rfcomm_socket,
     bluetooth_serial_socket,
     bluetooth_socket,
 )
@@ -123,6 +130,16 @@ class _FakeSerial:
         self.rx = bytearray()
         self.closed = False
 
+    @property
+    def in_waiting(self) -> int:
+        return len(self.rx)
+
+    def reset_input_buffer(self) -> None:
+        self.rx.clear()
+
+    def reset_output_buffer(self) -> None:
+        pass
+
     def write(self, data: bytes) -> int:
         self.tx.extend(data)
         return len(data)
@@ -157,27 +174,45 @@ def test_bluetooth_serial_socket_protocol(monkeypatch: pytest.MonkeyPatch) -> No
     sock = bluetooth_serial_socket({"sock": "/dev/cu.iRecorder8-1234", "_length": 10})
     ser = instances[0]
     assert ser.port == "/dev/cu.iRecorder8-1234"
+    # Initial IDLE reset on open
+    assert bytes(ser.tx) == b"R"
 
     sock.start_data()
     sock.start_impe()
     sock.stop_recv()
-    assert bytes(ser.tx) == b"WZR"
+    assert bytes(ser.tx) == b"RWZR"
 
-    ser.rx.extend(bytes([87]))
+    # Simulate stale bytes before heartbeat, plus 1 empty read followed by valid battery byte on retry
+    ser.rx.extend(b"\x99\x88")
+    read_calls = 0
+    orig_read = ser.read
+
+    def _flaky_read(size: int = 1) -> bytes:
+        nonlocal read_calls
+        if size == 1 and ser.tx.endswith(b"B"):
+            read_calls += 1
+            if read_calls == 1:
+                return b""
+            return bytes([87])
+        return orig_read(size)
+
+    ser.read = _flaky_read  # type: ignore[method-assign]
     assert sock.send_heartbeat() == 87
-    assert bytes(ser.tx) == b"WZRB"
+    assert read_calls == 2
+    assert bytes(ser.tx) == b"RWZRBRB"
 
+    ser.read = orig_read  # type: ignore[method-assign]
     ser.rx.extend(b"\x01\x02\x03\x04")
     assert sock.recv_socket(4) == b"\x01\x02\x03\x04"
 
     sock.close_socket()
-    assert bytes(ser.tx) == b"WZRBR"
+    assert bytes(ser.tx) == b"RWZRBRBR"
     assert ser.closed is True
 
     # Also verify bluetooth_socket delegates string paths (e.g., Linux /dev/rfcomm0)
     sock2 = bluetooth_socket({"sock": "/dev/rfcomm0", "_length": 10})
     sock2.start_data()
-    assert bytes(instances[1].tx) == b"W"
+    assert bytes(instances[1].tx) == b"RW"
     sock2.close_socket()
     assert instances[1].closed is True
 
@@ -191,3 +226,185 @@ def test_irecorder_w8_w16_unlocked_on_host() -> None:
     assert iface is not None
     sock_cls = get_sock("W16")
     assert sock_cls is not None
+
+
+def test_irecorder_find_devs_returns_discovered_devices(monkeypatch: pytest.MonkeyPatch) -> None:
+    from threading import Thread
+    from eConEXG import iRecorder
+
+    class _FakeInterface(Thread):
+        def __init__(self, _dev_type: str, q: Queue) -> None:
+            super().__init__(daemon=True)
+            self._q = q
+            self.interface = "FakeBT"
+
+        def run(self) -> None:
+            self._q.put(["iRecorder8-Test", "/dev/cu.iRecorder8-Test", "/dev/cu.iRecorder8-Test"])
+
+        def stop(self) -> None:
+            pass
+
+    device_mod = importlib.import_module("eConEXG.iRecorder.device")
+    monkeypatch.setattr(
+        device_mod,
+        "get_interface",
+        lambda dev_type, q: _FakeInterface(dev_type, q),
+    )
+    rec = iRecorder("W8")
+    try:
+        devs = rec.find_devs(duration=0.2)
+        assert devs == ["/dev/cu.iRecorder8-Test"]
+    finally:
+        rec.close_dev()
+
+
+def test_irecorder_connect_closes_socket_on_heartbeat_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    from eConEXG import iRecorder
+
+    closed = False
+
+    class _FakeIface:
+        interface = "FakeBT"
+
+        def is_alive(self) -> bool:
+            return False
+
+        def connect(self, addr: str) -> str:
+            return addr
+
+    class _FakeSock:
+        def __init__(self, _args: dict) -> None:
+            pass
+
+        def send_heartbeat(self) -> int:
+            raise RuntimeError("Device not ready, please retry.")
+
+        def close_socket(self) -> None:
+            nonlocal closed
+            closed = True
+
+    device_mod = importlib.import_module("eConEXG.iRecorder.device")
+    monkeypatch.setattr(device_mod, "get_interface", lambda _dt, _q: _FakeIface())
+    monkeypatch.setattr(device_mod, "get_sock", lambda _dt: _FakeSock)
+
+    rec = iRecorder("W8")
+    with pytest.raises(RuntimeError, match="Device not ready"):
+        rec.connect_device("/dev/cu.iRecorder8-Test")
+    assert closed is True
+    assert rec.dev is None
+
+
+def test_bt_macos_iobluetooth_helpers_and_connect(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    assert parse_macos_bt_target("cc-78-ab-2c-6b-06") == ("CC:78:AB:2C:6B:06", None)
+    assert parse_macos_bt_target("CC:78:AB:2C:6B:06:5") == ("CC:78:AB:2C:6B:06", 5)
+    assert parse_macos_bt_target("cc78ab2c6b06") == ("CC:78:AB:2C:6B:06", None)
+    assert parse_macos_bt_target("/dev/cu.iRecorder8-cc78ab2c6b06") == (None, None)
+    assert to_iobluetooth_addr("CC:78:AB:2C:6B:06") == "cc-78-ab-2c-6b-06"
+    assert (
+        extract_mac_from_port_name("/dev/cu.iRecorder8-cc78ab2c6b06")
+        == "CC:78:AB:2C:6B:06"
+    )
+
+    sample_sp = """
+    {
+      "SPBluetoothDataType": [
+        {
+          "device_connected": [
+            {"Magic Keyboard": {"device_address": "11:22:33:44:55:66"}}
+          ],
+          "device_not_connected": [
+            {"iRecorder8-cc78ab2c6b06": {"device_address": "CC:78:AB:2C:6B:06"}},
+            {"iRecorder-112233445577": {"device_address": "11:22:33:44:55:77"}}
+          ]
+        }
+      ]
+    }
+    """
+    parsed = parse_system_profiler_bluetooth(sample_sp)
+    assert parsed == [
+        ("Magic Keyboard", "11:22:33:44:55:66", None),
+        ("iRecorder8-cc78ab2c6b06", "CC:78:AB:2C:6B:06", None),
+        ("iRecorder-112233445577", "11:22:33:44:55:77", None),
+    ]
+
+    bt_macos_mod = importlib.import_module("eConEXG.iRecorder.physical_interface.bt_macos")
+    monkeypatch.setattr(
+        bt_macos_mod,
+        "list_paired_system_profiler_devices",
+        lambda: parsed,
+    )
+    monkeypatch.setattr(bt_macos_mod.btMacOS, "_scan_ports", lambda self: [])
+
+    q: Queue = Queue()
+    bt_mac = btMacOS("W8", q)
+    devs = bt_mac._scan_devices()
+    assert devs == [("iRecorder8-cc78ab2c6b06", "CC:78:AB:2C:6B:06", "CC:78:AB:2C:6B:06", 0)]
+    assert bt_mac.connect("CC:78:AB:2C:6B:06") == ("CC:78:AB:2C:6B:06", 0)
+    assert bt_mac.connect("CC:78:AB:2C:6B:06:5") == ("CC:78:AB:2C:6B:06", 5)
+    assert bt_mac.connect("iRecorder8-cc78ab2c6b06") == ("CC:78:AB:2C:6B:06", 0)
+    assert bt_mac.connect("cc-78-ab-2c-6b-06") == ("CC:78:AB:2C:6B:06", 0)
+
+    # /dev/cu.* path matching a paired MAC auto-upgrades to IOBluetooth (mac, channel)
+    fake_cu = tmp_path / "cu.iRecorder8-cc78ab2c6b06"
+    fake_cu.write_text("", encoding="utf-8")
+    orig_exists = bt_macos_mod.os.path.exists
+    monkeypatch.setattr(
+        bt_macos_mod.os.path,
+        "exists",
+        lambda p: True if p == "/dev/cu.iRecorder8-cc78ab2c6b06" else orig_exists(p),
+    )
+    assert bt_mac.connect("/dev/cu.iRecorder8-cc78ab2c6b06") == ("CC:78:AB:2C:6B:06", 0)
+
+
+def test_bluetooth_macos_rfcomm_socket_subprocess(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    bridge_script = (
+        "import os, sys\n"
+        "sys.stderr.write('READY\\n')\n"
+        "sys.stderr.flush()\n"
+        "while True:\n"
+        "    b = os.read(0, 1)\n"
+        "    if not b:\n"
+        "        break\n"
+        "    if b == b'B':\n"
+        "        os.write(1, b'd')\n"
+        "    elif b == b'W':\n"
+        "        os.write(1, b'\\xbb\\xaa\\x01\\x02')\n"
+    )
+    monkeypatch.setattr(
+        bluetooth_macos_rfcomm_socket,
+        "_build_bridge_command",
+        staticmethod(lambda _addr, _ch: [sys.executable, "-c", bridge_script]),
+    )
+
+    sock = bluetooth_macos_rfcomm_socket(
+        {"sock": ("CC:78:AB:2C:6B:06", 5), "_length": 4}
+    )
+    try:
+        assert sock.send_heartbeat() == 100
+        sock.start_data()
+        data = sock.recv_socket(4, timeout=2.0)
+        assert data == b"\xbb\xaa\x01\x02"
+        sock.stop_recv()
+    finally:
+        sock.close_socket()
+        # Verify close_socket is idempotent
+        sock.close_socket()
+
+
+def test_bluetooth_macos_rfcomm_socket_sigabrt_message(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    abort_script = "import os, signal; os.kill(os.getpid(), signal.SIGABRT)"
+    monkeypatch.setattr(
+        bluetooth_macos_rfcomm_socket,
+        "_build_bridge_command",
+        staticmethod(lambda _addr, _ch: [sys.executable, "-c", abort_script]),
+    )
+    with pytest.raises(RuntimeError, match="NSBluetoothAlwaysUsageDescription"):
+        bluetooth_macos_rfcomm_socket(
+            {"sock": ("CC:78:AB:2C:6B:06", 0), "_length": 4}
+        )

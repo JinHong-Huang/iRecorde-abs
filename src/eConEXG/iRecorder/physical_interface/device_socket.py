@@ -1,4 +1,11 @@
+import os
+import platform
+import select
+import signal
+import subprocess
+import sys
 import time
+from pathlib import Path
 from typing import Optional
 
 
@@ -53,8 +60,31 @@ class bluetooth_serial_socket:
         self.delay = 0.2
         self.__sock_args = sock_args
         self.length = sock_args["_length"] * 10
-        self.__socket = Serial(self.__sock_args["sock"], baudrate=115200, timeout=5)
-        time.sleep(self.delay)
+        self.__socket = Serial(self.__sock_args["sock"], baudrate=115200, timeout=2.0)
+        # Allow Bluetooth SPP link to settle, reset device to IDLE, and flush stale bytes
+        time.sleep(0.25)
+        try:
+            self.__socket.write(b"R")
+            self.__socket.flush()
+            time.sleep(0.15)
+        except Exception:
+            pass
+        self._drain_input()
+
+    def _drain_input(self) -> None:
+        if self.__socket is None:
+            return
+        try:
+            if hasattr(self.__socket, "reset_input_buffer"):
+                self.__socket.reset_input_buffer()
+        except Exception:
+            pass
+        try:
+            waiting = getattr(self.__socket, "in_waiting", 0)
+            if waiting:
+                self.__socket.read(waiting)
+        except Exception:
+            pass
 
     def close_socket(self):
         if self.__socket is None:
@@ -62,13 +92,18 @@ class bluetooth_serial_socket:
         try:
             self.__socket.write(b"R")
             self.__socket.flush()
-            time.sleep(self.delay)
+            time.sleep(0.15)
+            if hasattr(self.__socket, "reset_input_buffer"):
+                self.__socket.reset_input_buffer()
+            if hasattr(self.__socket, "reset_output_buffer"):
+                self.__socket.reset_output_buffer()
         except Exception:
             pass
         try:
             self.__socket.close()
         finally:
             self.__socket = None
+            time.sleep(0.5)
 
     def start_impe(self):
         self.__socket.write(b"Z")
@@ -91,15 +126,267 @@ class bluetooth_serial_socket:
         time.sleep(self.delay)
 
     def send_heartbeat(self):
-        self.__socket.write(b"B")
-        self.__socket.flush()
-        time.sleep(self.delay)
-        raw = self.__socket.read(1)
-        if not raw:
-            raise Exception("Device not ready, please retry.")
-        return int.from_bytes(raw, byteorder="big")
+        for attempt in range(3):
+            self._drain_input()
+            self.__socket.write(b"B")
+            self.__socket.flush()
+            time.sleep(0.15)
+            raw = self.__socket.read(1)
+            if raw:
+                return int.from_bytes(raw, byteorder="big")
+            if attempt < 2:
+                try:
+                    self.__socket.write(b"R")
+                    self.__socket.flush()
+                except Exception:
+                    pass
+                time.sleep(0.35)
+                self._drain_input()
+        raise Exception("Device not ready, please retry.")
 
     def set_fs(self, fs):
+        pass
+
+
+class bluetooth_macos_rfcomm_socket:
+    """macOS IOBluetooth RFCOMM transport via dedicated child subprocess bridge."""
+
+    def __init__(self, sock_args) -> None:
+        self.delay = 0.2
+        self.__sock_args = sock_args
+        self.length = sock_args["_length"] * 10
+        self.__proc: Optional[subprocess.Popen[bytes]] = None
+        self.__rx_buf = bytearray()
+
+        sock_target = sock_args["sock"]
+        if isinstance(sock_target, (tuple, list)):
+            addr = str(sock_target[0])
+            channel_id = int(sock_target[1]) if len(sock_target) > 1 and sock_target[1] else 0
+        else:
+            addr = str(sock_target)
+            channel_id = 0
+
+        cmd = self._build_bridge_command(addr, channel_id)
+        env = self._build_bridge_env()
+        self.__proc = subprocess.Popen(
+            cmd,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            bufsize=0,
+            env=env,
+        )
+
+        try:
+            self._wait_until_ready(timeout=12.0)
+            if self.__proc.stdout is not None:
+                os.set_blocking(self.__proc.stdout.fileno(), False)
+            time.sleep(0.15)
+            self._write_cmd(b"R")
+            time.sleep(0.15)
+            self._drain_input()
+        except Exception:
+            self.close_socket()
+            raise
+
+    @staticmethod
+    def _build_bridge_command(addr: str, channel_id: int) -> list[str]:
+        if getattr(sys, "frozen", False):
+            return [sys.executable, "--macos-bt-bridge", addr, str(int(channel_id))]
+        return [
+            sys.executable,
+            "-m",
+            "eConEXG.iRecorder.physical_interface.bt_macos_bridge",
+            addr,
+            str(int(channel_id)),
+        ]
+
+    @staticmethod
+    def _build_bridge_env() -> dict[str, str]:
+        env = os.environ.copy()
+        pkg_parent = str(Path(__file__).resolve().parents[3])
+        existing = env.get("PYTHONPATH", "")
+        if pkg_parent not in existing.split(os.pathsep):
+            env["PYTHONPATH"] = (
+                f"{pkg_parent}{os.pathsep}{existing}" if existing else pkg_parent
+            )
+        return env
+
+    @staticmethod
+    def _format_bridge_exit_error(
+        returncode: Optional[int], stderr_msg: str
+    ) -> str:
+        if returncode in (-int(signal.SIGABRT), 134):
+            return (
+                "macOS blocked Bluetooth access (TCC SIGABRT: missing "
+                "NSBluetoothAlwaysUsageDescription in the host terminal app such as "
+                "Apple Terminal.app). Run from iTerm2 / VS Code / Cursor (and grant "
+                "Bluetooth permission) or launch the packaged eConEXG-Web.app bundle."
+            )
+        return stderr_msg or (
+            f"macOS Bluetooth RFCOMM bridge exited unexpectedly (code={returncode})."
+        )
+
+    def _wait_until_ready(self, timeout: float = 12.0) -> None:
+        assert self.__proc is not None and self.__proc.stderr is not None
+        stderr_fd = self.__proc.stderr.fileno()
+        os.set_blocking(stderr_fd, False)
+        buf = bytearray()
+        deadline = time.monotonic() + timeout
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                msg = buf.decode("utf-8", errors="replace").strip()
+                raise RuntimeError(
+                    msg or "Timed out waiting for macOS Bluetooth RFCOMM connection."
+                )
+            ready, _, _ = select.select([stderr_fd], [], [], min(remaining, 0.25))
+            if not ready:
+                if self.__proc.poll() is not None:
+                    msg = buf.decode("utf-8", errors="replace").strip()
+                    raise RuntimeError(
+                        self._format_bridge_exit_error(self.__proc.returncode, msg)
+                    )
+                continue
+            try:
+                chunk = os.read(stderr_fd, 4096)
+            except BlockingIOError:
+                continue
+            if not chunk:
+                try:
+                    rc = self.__proc.wait(timeout=1.0)
+                except subprocess.TimeoutExpired:
+                    rc = self.__proc.poll()
+                msg = buf.decode("utf-8", errors="replace").strip()
+                raise RuntimeError(self._format_bridge_exit_error(rc, msg))
+            buf.extend(chunk)
+            while b"\n" in buf:
+                line_bytes, _, rest = buf.partition(b"\n")
+                buf = bytearray(rest)
+                line = line_bytes.decode("utf-8", errors="replace").strip()
+                if line == "READY":
+                    return
+                if line.startswith("ERROR:"):
+                    raise RuntimeError(line[6:].strip() or "macOS Bluetooth connection failed.")
+
+    def _write_cmd(self, data: bytes) -> None:
+        if self.__proc is None or self.__proc.stdin is None:
+            raise ConnectionError("Bluetooth RFCOMM bridge is not running.")
+        if self.__proc.poll() is not None:
+            raise ConnectionError("Bluetooth RFCOMM bridge has terminated.")
+        self.__proc.stdin.write(data)
+        self.__proc.stdin.flush()
+
+    def _drain_input(self) -> None:
+        self.__rx_buf.clear()
+        if self.__proc is None or self.__proc.stdout is None:
+            return
+        stdout_fd = self.__proc.stdout.fileno()
+        while True:
+            ready, _, _ = select.select([stdout_fd], [], [], 0.0)
+            if not ready:
+                break
+            try:
+                chunk = os.read(stdout_fd, 4096)
+            except BlockingIOError:
+                break
+            if not chunk:
+                break
+
+    def close_socket(self) -> None:
+        proc = self.__proc
+        self.__proc = None
+        if proc is None:
+            return
+        try:
+            if proc.stdin is not None and not proc.stdin.closed:
+                try:
+                    if proc.poll() is None:
+                        proc.stdin.write(b"R")
+                        proc.stdin.flush()
+                except Exception:
+                    pass
+                try:
+                    proc.stdin.close()
+                except Exception:
+                    pass
+            try:
+                proc.wait(timeout=4.0)
+            except subprocess.TimeoutExpired:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=1.5)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait(timeout=1.0)
+        finally:
+            for stream in (proc.stdout, proc.stderr):
+                if stream is not None:
+                    try:
+                        stream.close()
+                    except Exception:
+                        pass
+            self.__rx_buf.clear()
+
+    def start_impe(self) -> None:
+        self._drain_input()
+        self._write_cmd(b"Z")
+        time.sleep(self.delay)
+
+    def start_data(self) -> None:
+        self._drain_input()
+        self._write_cmd(b"W")
+        time.sleep(self.delay)
+
+    def recv_socket(self, buffersize: Optional[int] = None, timeout: float = 5.0) -> bytes:
+        if buffersize is None:
+            buffersize = self.length
+        if self.__rx_buf:
+            out = bytes(self.__rx_buf[:buffersize])
+            del self.__rx_buf[:buffersize]
+            return out
+        if self.__proc is None or self.__proc.stdout is None:
+            return b""
+
+        stdout_fd = self.__proc.stdout.fileno()
+        deadline = time.monotonic() + max(timeout, 0.0)
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return b""
+            ready, _, _ = select.select([stdout_fd], [], [], remaining)
+            if not ready:
+                return b""
+            try:
+                chunk = os.read(stdout_fd, max(buffersize, 1))
+            except BlockingIOError:
+                continue
+            if not chunk:
+                return b""
+            return chunk
+
+    def stop_recv(self) -> None:
+        self._write_cmd(b"R")
+        time.sleep(self.delay)
+        self._drain_input()
+
+    def send_heartbeat(self) -> int:
+        for attempt in range(3):
+            self._drain_input()
+            self._write_cmd(b"B")
+            raw = self.recv_socket(1, timeout=2.0)
+            if raw:
+                return int.from_bytes(raw[:1], byteorder="big")
+            if attempt < 2:
+                try:
+                    self._write_cmd(b"R")
+                except Exception:
+                    pass
+                time.sleep(0.3)
+                self._drain_input()
+        raise Exception("Device not ready, please retry.")
+
+    def set_fs(self, fs) -> None:
         pass
 
 
@@ -108,6 +395,9 @@ class bluetooth_socket:
         self.__serial_delegate = None
         if isinstance(sock_args.get("sock"), str):
             self.__serial_delegate = bluetooth_serial_socket(sock_args)
+            return
+        if platform.system() == "Darwin":
+            self.__serial_delegate = bluetooth_macos_rfcomm_socket(sock_args)
             return
 
         from socket import AF_BLUETOOTH, socket, SOCK_STREAM, BTPROTO_RFCOMM

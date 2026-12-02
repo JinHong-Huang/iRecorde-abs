@@ -57,6 +57,7 @@ def _is_allowed_submodule(mod_name: str, target_os: str = CURR_OS) -> bool:
         return False
     if target_os != "Darwin" and mod_name in {
         "eConEXG.iRecorder.physical_interface.bt_macos",
+        "eConEXG.iRecorder.physical_interface.bt_macos_bridge",
         "eConEXG.iRecorder.physical_interface.wifi_macos",
     }:
         return False
@@ -110,10 +111,15 @@ elif CURR_OS == "Linux":
 elif CURR_OS == "Darwin":
     hiddenimports += [
         "eConEXG.iRecorder.physical_interface.bt_macos",
+        "eConEXG.iRecorder.physical_interface.bt_macos_bridge",
         "eConEXG.iRecorder.physical_interface.wifi_macos",
     ]
 
-for pkg in ["eConEXG", "pylsl", "pyedflib"]:
+_collect_pkgs = ["eConEXG", "pylsl", "pyedflib"]
+if CURR_OS == "Darwin":
+    _collect_pkgs.extend(["objc", "Foundation"])
+
+for pkg in _collect_pkgs:
     try:
         pkg_datas, pkg_binaries, pkg_hidden = collect_all(pkg)
         if pkg == "eConEXG":
@@ -162,7 +168,9 @@ if CURR_OS == "Linux":
             binaries.append((lib_path, "."))
             break
 
-use_noconsole = os.environ.get("ECONEXG_NOCONSOLE", "0") == "1"
+use_noconsole = (
+    os.environ.get("ECONEXG_NOCONSOLE", "1" if CURR_OS == "Darwin" else "0") == "1"
+)
 
 a = Analysis(
     [str(LAUNCHER)],
@@ -208,3 +216,25 @@ coll = COLLECT(
     upx_exclude=[],
     name="eConEXG-Web",
 )
+
+if CURR_OS == "Darwin":
+    app = BUNDLE(
+        coll,
+        name="eConEXG-Web.app",
+        icon=None,
+        bundle_identifier="com.econexg.webconsole",
+        info_plist={
+            "CFBundleName": "eConEXG-Web",
+            "CFBundleDisplayName": "eConEXG Web Console",
+            "CFBundleShortVersionString": "1.0.0",
+            "NSHighResolutionCapable": True,
+            "NSBluetoothAlwaysUsageDescription": (
+                "eConEXG Web Console requires Bluetooth access to connect to "
+                "iRecorder W8/W16 wireless EEG amplifiers."
+            ),
+            "NSBluetoothPeripheralUsageDescription": (
+                "eConEXG Web Console requires Bluetooth access to connect to "
+                "iRecorder W8/W16 wireless EEG amplifiers."
+            ),
+        },
+    )

@@ -329,12 +329,19 @@ jobs:
       - name: Bundle with PyInstaller
         run: |
           python -m PyInstaller --noconfirm --clean --distpath dist_out --workpath build_out web_app/packaging/econexg_web.spec
-          cp web_app/packaging/README_RELEASE.md dist_out/eConEXG-Web/
+          cp web_app/packaging/README_RELEASE.md dist_out/README_RELEASE.md
+          python - <<'PY'
+          import plistlib
+          plist_path = "dist_out/eConEXG-Web.app/Contents/Info.plist"
+          with open(plist_path, "rb") as f:
+              pl = plistlib.load(f)
+          assert pl.get("NSBluetoothAlwaysUsageDescription"), "Missing NSBluetoothAlwaysUsageDescription in Info.plist"
+          PY
 
       - name: Smoke test macOS arm64 executable
         run: |
           SMOKE_DIR="$(mktemp -d)"
-          ./dist_out/eConEXG-Web/eConEXG-Web --no-browser --port 18999 --recordings-dir "${SMOKE_DIR}" --montages-dir "${SMOKE_DIR}/montages" --settings-file "${SMOKE_DIR}/settings.json" &
+          ./dist_out/eConEXG-Web.app/Contents/MacOS/eConEXG-Web --no-browser --port 18999 --recordings-dir "${SMOKE_DIR}" --montages-dir "${SMOKE_DIR}/montages" --settings-file "${SMOKE_DIR}/settings.json" &
           SERVER_PID=$!
           python - <<'PY'
           import json, time, urllib.request
@@ -373,7 +380,7 @@ jobs:
       - name: Package macOS arm64 tarball
         run: |
           mkdir -p release_assets
-          tar -C dist_out -czf release_assets/eConEXG-Web-macos-arm64.tar.gz eConEXG-Web
+          tar -C dist_out -czf release_assets/eConEXG-Web-macos-arm64.tar.gz eConEXG-Web.app README_RELEASE.md
 
       - name: Upload macOS arm64 artifact
         uses: actions/upload-artifact@v4

@@ -38,13 +38,8 @@ def get_interface(dev_type, queue):
 
 
 def get_sock(TYPE):
-    from platform import system
-
     if TYPE in ["W8", "W16"]:
-        if system() == "Darwin":
-            from .device_socket import bluetooth_serial_socket as sock
-        else:
-            from .device_socket import bluetooth_socket as sock
+        from .device_socket import bluetooth_socket as sock
     elif TYPE in ["W32"]:
         from .device_socket import wifi_socket as sock
     elif "USB" in TYPE:

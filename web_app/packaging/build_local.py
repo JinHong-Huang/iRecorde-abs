@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import platform
 import shutil
 import subprocess
 import sys
@@ -40,7 +41,12 @@ def main() -> None:
         ],
         cwd=repo_root,
     )
-    print(f"Build completed: {dist_dir / 'eConEXG-Web'}", flush=True)
+    out_target = (
+        dist_dir / "eConEXG-Web.app"
+        if platform.system() == "Darwin"
+        else dist_dir / "eConEXG-Web"
+    )
+    print(f"Build completed: {out_target}", flush=True)
 
 
 if __name__ == "__main__":

@@ -62,6 +62,13 @@ def main() -> None:
     _ensure_src_on_path()
     _ensure_stdio()
 
+    if len(sys.argv) >= 3 and sys.argv[1] == "--macos-bt-bridge":
+        from eConEXG.iRecorder.physical_interface.bt_macos_bridge import (
+            main as bt_bridge_main,
+        )
+
+        raise SystemExit(bt_bridge_main(sys.argv[2:]))
+
     parser = argparse.ArgumentParser(description="eConEXG Web Console Server")
     parser.add_argument("--host", default="127.0.0.1", help="Bind host (use 0.0.0.0 for LAN)")
     parser.add_argument("--port", type=int, default=0, help="Port (0 = auto-select free port)")

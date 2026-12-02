@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import platform
+import time
 from typing import Any, Optional
 
 import numpy as np
@@ -46,7 +48,7 @@ class IRecorderAdapter(BaseDeviceAdapter):
             supports_bdf=True,
             supports_lsl=True,
             windows_only_subtypes=[],
-            notes="USB8/16/32 & W32 work on Win/macOS/Linux. W8/W16 Bluetooth: Windows/Linux use RFCOMM (supports MAC or MAC:ch); macOS uses paired Bluetooth SPP serial (/dev/cu.iRecorder*, pair in System Settings first).",
+            notes="USB8/16/32 & W32 work on Win/macOS/Linux. W8/W16 Bluetooth: Windows/Linux use RFCOMM (supports MAC or MAC:ch); macOS uses native IOBluetooth RFCOMM (pair in System Settings first; 'Not Connected' in System Settings before connecting here is normal).",
         )
 
     @classmethod
@@ -56,8 +58,41 @@ class IRecorderAdapter(BaseDeviceAdapter):
         dev_type = subtype or "USB32"
         scanner = iRecorder(dev_type=dev_type)
         try:
-            devs = scanner.find_devs(duration=3) or []
-            return [{"id": str(item), "label": str(item)} for item in devs]
+            scanner.find_devs(duration=None)
+            is_fast_local = "USB" in dev_type or (
+                dev_type in {"W8", "W16"} and platform.system() == "Darwin"
+            )
+            max_wait = 1.5 if is_fast_local else 3.5
+            deadline = time.monotonic() + max_wait
+            grace_deadline: Optional[float] = None
+            found_items: list[Any] = []
+            seen_ids: set[str] = set()
+
+            while time.monotonic() < deadline:
+                batch = scanner.get_devs(verbose=True) or []
+                for item in batch:
+                    if isinstance(item, list) and len(item) >= 3:
+                        dev_id = str(item[-1])
+                        display = str(item[0])
+                        port_info = str(item[1])
+                        label = (
+                            f"{display} ({port_info})"
+                            if display != port_info and port_info
+                            else display
+                        )
+                    else:
+                        dev_id = str(item)
+                        label = dev_id
+                    if dev_id not in seen_ids:
+                        seen_ids.add(dev_id)
+                        found_items.append({"id": dev_id, "label": label})
+                if found_items:
+                    if grace_deadline is None:
+                        grace_deadline = min(deadline, time.monotonic() + 0.4)
+                    elif time.monotonic() >= grace_deadline:
+                        break
+                time.sleep(0.15)
+            return found_items
         finally:
             try:
                 scanner.close_dev()
@@ -77,7 +112,7 @@ class IRecorderAdapter(BaseDeviceAdapter):
         try:
             dev.set_frequency(fs)
             if not target:
-                found = dev.find_devs(duration=3) or []
+                found = dev.find_devs(duration=2) or []
                 if not found:
                     raise RuntimeError(f"No {dev_type} iRecorder device found.")
                 target = str(found[0])
