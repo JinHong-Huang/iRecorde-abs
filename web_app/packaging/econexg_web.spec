@@ -4,6 +4,7 @@ from __future__ import annotations
 import ctypes.util
 import os
 import platform
+import sys
 from pathlib import Path
 
 from PyInstaller.utils.hooks import collect_all
@@ -12,12 +13,55 @@ REPO_ROOT = Path(SPECPATH).resolve().parent.parent
 SRC_DIR = REPO_ROOT / "src"
 STATIC_DIR = REPO_ROOT / "web_app" / "backend" / "static"
 LAUNCHER = REPO_ROOT / "web_app" / "backend" / "launcher.py"
+CURR_OS = platform.system()
+PY_TAG = f"cp{sys.version_info.major}{sys.version_info.minor}"
 
 if not (STATIC_DIR / "index.html").is_file():
     raise FileNotFoundError(
         f"Vue frontend build not found at {STATIC_DIR}. "
         "Run `npm run build` in web_app/frontend/ before running PyInstaller."
     )
+
+
+def _is_allowed_binary(src_path: str, target_os: str = CURR_OS, py_tag: str = PY_TAG) -> bool:
+    name = Path(src_path).name.lower()
+    if target_os == "Darwin":
+        if name.endswith((".dll", ".pyd", ".so")):
+            return False
+    elif target_os == "Linux":
+        if name.endswith((".dll", ".dylib", ".pyd")):
+            return False
+    elif target_os == "Windows":
+        if name.endswith((".so", ".dylib")):
+            return False
+        if name.endswith(".pyd") and "_msbt.cp" in name and f".{py_tag}-" not in name:
+            return False
+    return True
+
+
+def _is_allowed_submodule(mod_name: str, target_os: str = CURR_OS) -> bool:
+    if mod_name == "eConEXG.iSensysS.transform":
+        return False
+    if target_os != "Windows" and (
+        mod_name.startswith("eConEXG.iRecorder.physical_interface.bluetooth")
+        or mod_name in {
+            "eConEXG.iRecorder.physical_interface.bt",
+            "eConEXG.iRecorder.physical_interface.wifi_windows",
+        }
+    ):
+        return False
+    if target_os != "Linux" and mod_name in {
+        "eConEXG.iRecorder.physical_interface.bt_linux",
+        "eConEXG.iRecorder.physical_interface.wifi_linux",
+    }:
+        return False
+    if target_os != "Darwin" and mod_name in {
+        "eConEXG.iRecorder.physical_interface.bt_macos",
+        "eConEXG.iRecorder.physical_interface.wifi_macos",
+    }:
+        return False
+    return True
+
 
 datas = [(str(STATIC_DIR), "static")]
 binaries = []
@@ -49,22 +93,32 @@ hiddenimports = [
     "web_app.backend.adapters.exg_serial",
     "web_app.backend.adapters.isensys",
     "web_app.backend.adapters.triggerbox",
-    "eConEXG.iRecorder.physical_interface.bt",
-    "eConEXG.iRecorder.physical_interface.bt_linux",
-    "eConEXG.iRecorder.physical_interface.bt_macos",
-    "eConEXG.iRecorder.physical_interface.wifi_linux",
-    "eConEXG.iRecorder.physical_interface.wifi_macos",
-    "eConEXG.iRecorder.physical_interface.wifi_windows",
     "eConEXG.iRecorder.physical_interface.com",
     "eConEXG.iRecorder.physical_interface.device_socket",
 ]
 
+if CURR_OS == "Windows":
+    hiddenimports += [
+        "eConEXG.iRecorder.physical_interface.bt",
+        "eConEXG.iRecorder.physical_interface.wifi_windows",
+    ]
+elif CURR_OS == "Linux":
+    hiddenimports += [
+        "eConEXG.iRecorder.physical_interface.bt_linux",
+        "eConEXG.iRecorder.physical_interface.wifi_linux",
+    ]
+elif CURR_OS == "Darwin":
+    hiddenimports += [
+        "eConEXG.iRecorder.physical_interface.bt_macos",
+        "eConEXG.iRecorder.physical_interface.wifi_macos",
+    ]
+
 for pkg in ["eConEXG", "pylsl", "pyedflib"]:
     try:
         pkg_datas, pkg_binaries, pkg_hidden = collect_all(pkg)
-        datas += pkg_datas
-        binaries += pkg_binaries
-        hiddenimports += pkg_hidden
+        datas += [d for d in pkg_datas if _is_allowed_binary(d[0])]
+        binaries += [b for b in pkg_binaries if _is_allowed_binary(b[0])]
+        hiddenimports += [m for m in pkg_hidden if _is_allowed_submodule(m)]
     except Exception:
         pass
 
@@ -75,13 +129,13 @@ _os_libs = {
     "Linux": ["transform.so"],
     "Windows": ["transform.dll", "libusb-1.0.dll"],
     "Darwin": ["transform.dylib", "libusb-1.0.dylib"],
-}.get(platform.system(), [])
+}.get(CURR_OS, [])
 for lib_name in _os_libs:
     lib_file = _isensyss_dir / lib_name
     if lib_file.is_file() and lib_name not in _existing_bins:
         binaries.append((str(lib_file), "eConEXG/iSensysS"))
 
-if platform.system() == "Linux":
+if CURR_OS == "Linux":
     arch = platform.machine().lower()
     if arch in ("aarch64", "arm64"):
         candidates = [
@@ -114,7 +168,15 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=["tkinter", "PyQt5", "PyQt6", "PySide2", "PySide6", "matplotlib"],
+    excludes=[
+        "tkinter",
+        "PyQt5",
+        "PyQt6",
+        "PySide2",
+        "PySide6",
+        "matplotlib",
+        "eConEXG.iSensysS.transform",
+    ],
     noarchive=False,
 )
 pyz = PYZ(a.pure)
