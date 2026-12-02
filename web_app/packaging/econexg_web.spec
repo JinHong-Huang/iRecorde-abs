@@ -26,7 +26,7 @@ if not (STATIC_DIR / "index.html").is_file():
 def _is_allowed_binary(src_path: str, target_os: str = CURR_OS, py_tag: str = PY_TAG) -> bool:
     name = Path(src_path).name.lower()
     if target_os == "Darwin":
-        if name.endswith((".dll", ".pyd", ".so")):
+        if name.endswith((".dll", ".pyd")) or name == "transform.so":
             return False
     elif target_os == "Linux":
         if name.endswith((".dll", ".dylib", ".pyd")):
@@ -116,9 +116,14 @@ elif CURR_OS == "Darwin":
 for pkg in ["eConEXG", "pylsl", "pyedflib"]:
     try:
         pkg_datas, pkg_binaries, pkg_hidden = collect_all(pkg)
-        datas += [d for d in pkg_datas if _is_allowed_binary(d[0])]
-        binaries += [b for b in pkg_binaries if _is_allowed_binary(b[0])]
-        hiddenimports += [m for m in pkg_hidden if _is_allowed_submodule(m)]
+        if pkg == "eConEXG":
+            datas += [d for d in pkg_datas if _is_allowed_binary(d[0])]
+            binaries += [b for b in pkg_binaries if _is_allowed_binary(b[0])]
+            hiddenimports += [m for m in pkg_hidden if _is_allowed_submodule(m)]
+        else:
+            datas += pkg_datas
+            binaries += pkg_binaries
+            hiddenimports += pkg_hidden
     except Exception:
         pass
 

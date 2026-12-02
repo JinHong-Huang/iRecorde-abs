@@ -78,33 +78,44 @@ jobs:
 
       - name: Smoke test Linux amd64 executable
         run: |
-          ./dist_out/eConEXG-Web/eConEXG-Web --no-browser --port 18999 &
+          SMOKE_DIR="$(mktemp -d)"
+          ./dist_out/eConEXG-Web/eConEXG-Web --no-browser --port 18999 --recordings-dir "${SMOKE_DIR}" --montages-dir "${SMOKE_DIR}/montages" --settings-file "${SMOKE_DIR}/settings.json" &
           SERVER_PID=$!
           python - <<'PY'
           import json, time, urllib.request
+
+          def api(path, method="GET", body=None):
+              data = json.dumps(body).encode() if body is not None else None
+              headers = {"Content-Type": "application/json"} if body is not None else {}
+              req = urllib.request.Request(f"http://127.0.0.1:18999{path}", data=data, headers=headers, method=method)
+              with urllib.request.urlopen(req, timeout=5) as r:
+                  assert r.status == 200
+                  return json.loads(r.read().decode())
+
           for _ in range(40):
               try:
-                  with urllib.request.urlopen("http://127.0.0.1:18999/api/health", timeout=1) as r:
-                      health = json.loads(r.read().decode())
-                      assert health["status"] == "ok"
-                      assert health["static_ready"] is True
-                      break
+                  health = api("/api/health")
+                  assert health["status"] == "ok" and health["static_ready"] is True
+                  break
               except Exception:
                   time.sleep(0.25)
           else:
               raise RuntimeError("Server health check timed out")
-          with urllib.request.urlopen("http://127.0.0.1:18999/api/devices/catalog", timeout=2) as r:
-              cat = json.loads(r.read().decode())
-              keys = {d["device_key"] for d in cat["devices"]}
-              assert {"mock", "irecorder", "ifocus", "dfocus", "econalpha", "isensyss", "isensysc"} <= keys
+          cat = api("/api/devices/catalog")
+          assert {"mock", "irecorder", "ifocus", "dfocus", "econalpha", "isensyss", "isensysc"} <= {d["device_key"] for d in cat["devices"]}
           with urllib.request.urlopen("http://127.0.0.1:18999/", timeout=2) as r:
-              html = r.read().decode()
-              assert '<div id="app">' in html
-          req = urllib.request.Request("http://127.0.0.1:18999/api/system/shutdown", method="POST")
-          with urllib.request.urlopen(req, timeout=2) as r:
-              assert r.status == 200
+              assert '<div id="app">' in r.read().decode()
+          api("/api/session/connect", "POST", {"device_key": "mock", "target": "SIM-001", "fs": 500, "subtype": "Mock-8"})
+          api("/api/session/acquisition/start", "POST")
+          bdf_st = api("/api/session/bdf/start", "POST", {"filename": "smoke.bdf"})
+          assert bdf_st["bdf"]["active"] is True
+          time.sleep(1.2)
+          api("/api/session/bdf/stop", "POST")
+          api("/api/session/disconnect", "POST")
+          api("/api/system/shutdown", "POST")
           PY
           wait $SERVER_PID
+          rm -rf "${SMOKE_DIR}"
 
       - name: Package Linux amd64 tarball
         run: |
@@ -161,33 +172,44 @@ jobs:
           cp web_app/packaging/README_RELEASE.md dist_out/eConEXG-Web/
           chmod +x dist_out/eConEXG-Web/eConEXG-Web dist_out/eConEXG-Web/install_udev_rules.sh
 
-          ./dist_out/eConEXG-Web/eConEXG-Web --no-browser --port 18999 &
+          SMOKE_DIR="$(mktemp -d)"
+          ./dist_out/eConEXG-Web/eConEXG-Web --no-browser --port 18999 --recordings-dir "${SMOKE_DIR}" --montages-dir "${SMOKE_DIR}/montages" --settings-file "${SMOKE_DIR}/settings.json" &
           SERVER_PID=$!
           python3 - <<'PY'
           import json, time, urllib.request
+
+          def api(path, method="GET", body=None):
+              data = json.dumps(body).encode() if body is not None else None
+              headers = {"Content-Type": "application/json"} if body is not None else {}
+              req = urllib.request.Request(f"http://127.0.0.1:18999{path}", data=data, headers=headers, method=method)
+              with urllib.request.urlopen(req, timeout=5) as r:
+                  assert r.status == 200
+                  return json.loads(r.read().decode())
+
           for _ in range(60):
               try:
-                  with urllib.request.urlopen("http://127.0.0.1:18999/api/health", timeout=2) as r:
-                      health = json.loads(r.read().decode())
-                      assert health["status"] == "ok"
-                      assert health["static_ready"] is True
-                      break
+                  health = api("/api/health")
+                  assert health["status"] == "ok" and health["static_ready"] is True
+                  break
               except Exception:
                   time.sleep(0.5)
           else:
               raise RuntimeError("Server health check timed out")
-          with urllib.request.urlopen("http://127.0.0.1:18999/api/devices/catalog", timeout=2) as r:
-              cat = json.loads(r.read().decode())
-              keys = {d["device_key"] for d in cat["devices"]}
-              assert {"mock", "irecorder", "ifocus", "dfocus", "econalpha", "isensyss", "isensysc"} <= keys
+          cat = api("/api/devices/catalog")
+          assert {"mock", "irecorder", "ifocus", "dfocus", "econalpha", "isensyss", "isensysc"} <= {d["device_key"] for d in cat["devices"]}
           with urllib.request.urlopen("http://127.0.0.1:18999/", timeout=2) as r:
-              html = r.read().decode()
-              assert '<div id="app">' in html
-          req = urllib.request.Request("http://127.0.0.1:18999/api/system/shutdown", method="POST")
-          with urllib.request.urlopen(req, timeout=2) as r:
-              assert r.status == 200
+              assert '<div id="app">' in r.read().decode()
+          api("/api/session/connect", "POST", {"device_key": "mock", "target": "SIM-001", "fs": 500, "subtype": "Mock-8"})
+          api("/api/session/acquisition/start", "POST")
+          bdf_st = api("/api/session/bdf/start", "POST", {"filename": "smoke.bdf"})
+          assert bdf_st["bdf"]["active"] is True
+          time.sleep(1.2)
+          api("/api/session/bdf/stop", "POST")
+          api("/api/session/disconnect", "POST")
+          api("/api/system/shutdown", "POST")
           PY
           wait $SERVER_PID
+          rm -rf "${SMOKE_DIR}"
           DOCKER_EOF
 
       - name: Package Linux arm64 tarball
@@ -236,7 +258,9 @@ jobs:
       - name: Smoke test Windows amd64 executable
         shell: pwsh
         run: |
-          $proc = Start-Process -FilePath ".\dist_out\eConEXG-Web\eConEXG-Web.exe" -ArgumentList "--no-browser","--port","18999" -PassThru
+          $smokeDir = Join-Path $env:TEMP "econexg_smoke_$(Get-Random)"
+          New-Item -ItemType Directory -Force -Path $smokeDir | Out-Null
+          $proc = Start-Process -FilePath ".\dist_out\eConEXG-Web\eConEXG-Web.exe" -ArgumentList "--no-browser","--port","18999","--recordings-dir",$smokeDir,"--montages-dir",(Join-Path $smokeDir "montages"),"--settings-file",(Join-Path $smokeDir "settings.json") -PassThru
           try {
             $ready = $false
             for ($i = 0; $i -lt 40; $i++) {
@@ -252,10 +276,18 @@ jobs:
             if ($cat.devices.Count -lt 7) { throw "Unexpected device catalog count" }
             $html = (Invoke-WebRequest -Uri "http://127.0.0.1:18999/" -TimeoutSec 2 -UseBasicParsing).Content
             if ($html -notmatch '<div id="app">') { throw "SPA index.html check failed" }
+            Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:18999/api/session/connect" -ContentType "application/json" -Body '{"device_key":"mock","target":"SIM-001","fs":500,"subtype":"Mock-8"}' -TimeoutSec 5 | Out-Null
+            Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:18999/api/session/acquisition/start" -TimeoutSec 5 | Out-Null
+            $bdf = Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:18999/api/session/bdf/start" -ContentType "application/json" -Body '{"filename":"smoke.bdf"}' -TimeoutSec 5
+            if (-not $bdf.bdf.active) { throw "BDF recording failed to start" }
+            Start-Sleep -Milliseconds 1200
+            Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:18999/api/session/bdf/stop" -TimeoutSec 5 | Out-Null
+            Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:18999/api/session/disconnect" -TimeoutSec 5 | Out-Null
             Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:18999/api/system/shutdown" -TimeoutSec 2 | Out-Null
             $proc.WaitForExit(10000) | Out-Null
           } finally {
             if (-not $proc.HasExited) { $proc.Kill() }
+            Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $smokeDir
           }
 
       - name: Package Windows amd64 zip
@@ -301,26 +333,42 @@ jobs:
 
       - name: Smoke test macOS arm64 executable
         run: |
-          ./dist_out/eConEXG-Web/eConEXG-Web --no-browser --port 18999 &
+          SMOKE_DIR="$(mktemp -d)"
+          ./dist_out/eConEXG-Web/eConEXG-Web --no-browser --port 18999 --recordings-dir "${SMOKE_DIR}" --montages-dir "${SMOKE_DIR}/montages" --settings-file "${SMOKE_DIR}/settings.json" &
           SERVER_PID=$!
           python - <<'PY'
           import json, time, urllib.request
+
+          def api(path, method="GET", body=None):
+              data = json.dumps(body).encode() if body is not None else None
+              headers = {"Content-Type": "application/json"} if body is not None else {}
+              req = urllib.request.Request(f"http://127.0.0.1:18999{path}", data=data, headers=headers, method=method)
+              with urllib.request.urlopen(req, timeout=5) as r:
+                  assert r.status == 200
+                  return json.loads(r.read().decode())
+
           for _ in range(40):
               try:
-                  with urllib.request.urlopen("http://127.0.0.1:18999/api/health", timeout=1) as r:
-                      health = json.loads(r.read().decode())
-                      assert health["status"] == "ok"
-                      assert health["static_ready"] is True
-                      break
+                  health = api("/api/health")
+                  assert health["status"] == "ok" and health["static_ready"] is True
+                  break
               except Exception:
                   time.sleep(0.25)
           else:
               raise RuntimeError("Server health check timed out")
-          req = urllib.request.Request("http://127.0.0.1:18999/api/system/shutdown", method="POST")
-          with urllib.request.urlopen(req, timeout=2) as r:
-              assert r.status == 200
+          with urllib.request.urlopen("http://127.0.0.1:18999/", timeout=2) as r:
+              assert '<div id="app">' in r.read().decode()
+          api("/api/session/connect", "POST", {"device_key": "mock", "target": "SIM-001", "fs": 500, "subtype": "Mock-8"})
+          api("/api/session/acquisition/start", "POST")
+          bdf_st = api("/api/session/bdf/start", "POST", {"filename": "smoke.bdf"})
+          assert bdf_st["bdf"]["active"] is True
+          time.sleep(1.2)
+          api("/api/session/bdf/stop", "POST")
+          api("/api/session/disconnect", "POST")
+          api("/api/system/shutdown", "POST")
           PY
           wait $SERVER_PID
+          rm -rf "${SMOKE_DIR}"
 
       - name: Package macOS arm64 tarball
         run: |
