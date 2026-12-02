@@ -1,0 +1,289 @@
+from __future__ import annotations
+
+import math
+import struct
+import sys
+from pathlib import Path
+
+import numpy as np
+from fastapi.testclient import TestClient
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+SRC_DIR = REPO_ROOT / "src"
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+if str(SRC_DIR) not in sys.path:
+    sys.path.insert(0, str(SRC_DIR))
+
+from web_app.backend.core.settings_store import SettingsStore  # noqa: E402
+from web_app.backend.core.signal_proc import FilterConfig, StreamFilter  # noqa: E402
+from web_app.backend.main import (  # noqa: E402
+    app,
+    montage_store,
+    session,
+    settings_store,
+    sync_session_filter_from_settings,
+)
+
+
+def test_stream_filter_dc_and_notch() -> None:
+    fs = 500
+    t = np.arange(fs * 2, dtype=np.float64)[:, None] / fs
+    # 50Hz line noise + 10Hz signal + 1000uV DC offset
+    raw = (1000.0 + 25.0 * np.sin(2.0 * math.pi * 10.0 * t) + 40.0 * np.sin(2.0 * math.pi * 50.0 * t)).astype(
+        np.float32
+    )
+    filt = StreamFilter()
+    filt.configure(FilterConfig(detrend=True, notch_hz=50.0, highpass_hz=1.0, lowpass_hz=45.0), fs=fs, n_channels=1)
+    out = filt.process(raw)
+    assert out.shape == raw.shape
+    assert np.all(np.isfinite(out))
+    # Tail half should have DC removed and 50Hz strongly attenuated
+    tail = out[fs:]
+    assert abs(float(np.mean(tail))) < 5.0
+    fft_vals = np.abs(np.fft.rfft(tail[:, 0]))
+    freqs = np.fft.rfftfreq(tail.shape[0], d=1.0 / fs)
+    amp_10 = float(fft_vals[np.argmin(np.abs(freqs - 10.0))])
+    amp_50 = float(fft_vals[np.argmin(np.abs(freqs - 50.0))])
+    assert amp_50 < amp_10 * 0.25
+
+
+def test_health_and_catalog() -> None:
+    with TestClient(app) as client:
+        r_health = client.get("/api/health")
+        assert r_health.status_code == 200
+        health = r_health.json()
+        assert health["status"] == "ok"
+
+        r_cat = client.get("/api/devices/catalog")
+        assert r_cat.status_code == 200
+        keys = {d["device_key"] for d in r_cat.json()["devices"]}
+        assert {
+            "mock",
+            "irecorder",
+            "ifocus",
+            "dfocus",
+            "econalpha",
+            "isensyss",
+            "isensysc",
+        } <= keys
+
+
+def test_spa_served_when_built() -> None:
+    static_index = REPO_ROOT / "web_app" / "backend" / "static" / "index.html"
+    if not static_index.is_file():
+        return
+    with TestClient(app) as client:
+        r = client.get("/")
+        assert r.status_code == 200
+        assert '<div id="app">' in r.text
+
+
+def test_mock_session_and_ws_binary_stream() -> None:
+    try:
+        with TestClient(app) as client:
+            r_scan = client.post("/api/devices/scan", json={"device_key": "mock"})
+            assert r_scan.status_code == 200
+            assert len(r_scan.json()["devices"]) == 1
+
+            r_conn = client.post(
+                "/api/session/connect",
+                json={"device_key": "mock", "target": "SIM-001", "fs": 500, "subtype": "Mock-8"},
+            )
+            assert r_conn.status_code == 200
+            conn_data = r_conn.json()
+            assert conn_data["state"] == "IDLE"
+            assert len(conn_data["channels"]) == 8
+
+            with client.websocket_connect("/ws/stream") as ws:
+                initial = ws.receive_json()
+                assert initial["type"] == "status"
+
+                r_start = client.post("/api/session/acquisition/start")
+                assert r_start.status_code == 200
+                assert r_start.json()["state"] == "SIGNAL"
+
+                r_filt = client.post(
+                    "/api/session/filter",
+                    json={"detrend": True, "notch_hz": 50.0, "highpass_hz": 1.0, "lowpass_hz": 45.0},
+                )
+                assert r_filt.status_code == 200
+
+                binary_frame = None
+                for _ in range(30):
+                    msg = ws.receive()
+                    if msg.get("bytes") is not None:
+                        binary_frame = msg["bytes"]
+                        break
+                assert binary_frame is not None
+                magic, ver, _flags, ch_count, sample_count, display_fs, _ts = struct.unpack(
+                    "<2sBBIIfd", binary_frame[:24]
+                )
+                assert magic == b"EX"
+                assert ver == 1
+                assert ch_count == 8
+                assert sample_count > 0
+                assert display_fs == 500.0
+                assert len(binary_frame) == 24 + ch_count * sample_count * 4
+
+                r_imp = client.post("/api/session/impedance/start")
+                assert r_imp.status_code == 200
+                assert r_imp.json()["state"] == "IMPEDANCE"
+
+                imp_msg = None
+                for _ in range(20):
+                    msg = ws.receive()
+                    if msg.get("text") is not None:
+                        import json
+
+                        parsed = json.loads(msg["text"])
+                        if parsed.get("type") == "impedance":
+                            imp_msg = parsed
+                            break
+                assert imp_msg is not None
+                assert len(imp_msg["values"]) == 8
+
+            r_disc = client.post("/api/session/disconnect")
+            assert r_disc.status_code == 200
+            assert r_disc.json()["state"] == "DISCONNECTED"
+    finally:
+        session.shutdown()
+
+
+def test_montage_persistence_and_channel_limit(tmp_path: Path) -> None:
+    prev_dir = montage_store.montages_dir
+    montage_store.set_montages_dir(tmp_path)
+    try:
+        with TestClient(app) as client:
+            r_list = client.get("/api/montages")
+            assert r_list.status_code == 200
+            presets = r_list.json()["presets"]
+            assert any(p["id"] == "builtin_mi_8ch" and p["builtin"] for p in presets)
+
+            # Save a custom 4-channel montage
+            slots = [
+                {"hw_index": 0, "label": "O1", "enabled": True},
+                {"hw_index": 1, "label": "Oz", "enabled": True},
+                {"hw_index": 2, "label": "O2", "enabled": True},
+                {"hw_index": 3, "label": "Pz", "enabled": True},
+            ]
+            r_save = client.post(
+                "/api/montages",
+                json={
+                    "name": "SSVEP 4导测试",
+                    "description": "unit test",
+                    "max_channels": 8,
+                    "montage_system": "10-20",
+                    "channels": slots,
+                },
+            )
+            assert r_save.status_code == 200
+            saved = r_save.json()["preset"]
+            assert saved["id"].startswith("user_")
+            assert saved["builtin"] is False
+
+            # Reload list and confirm persistence
+            r_list2 = client.get("/api/montages")
+            assert r_list2.status_code == 200
+            assert any(p["id"] == saved["id"] for p in r_list2.json()["presets"])
+
+            # Connect Mock-8 and apply custom 4-channel layout
+            r_conn = client.post(
+                "/api/session/connect",
+                json={"device_key": "mock", "target": "SIM-001", "fs": 500, "subtype": "Mock-8"},
+            )
+            assert r_conn.status_code == 200
+            assert r_conn.json()["max_channels"] == 8
+
+            # Exceeding 8-channel hardware limit must return 400
+            too_many = [{"hw_index": i, "label": f"CH{i}", "enabled": True} for i in range(10)]
+            r_over = client.post("/api/session/channels", json={"channels": too_many})
+            assert r_over.status_code == 400
+
+            # Apply 4-channel preset
+            r_apply = client.post(
+                "/api/session/channels",
+                json={"channels": slots, "preset_id": saved["id"]},
+            )
+            assert r_apply.status_code == 200
+            applied = r_apply.json()
+            assert applied["channels"] == ["O1", "Oz", "O2", "Pz"]
+            assert len(applied["channel_layout"]) == 8
+            assert applied["active_preset_id"] == saved["id"]
+
+            # Verify last_used recorded
+            r_list3 = client.get("/api/montages")
+            assert r_list3.json()["last_used"].get("mock:Mock-8") == saved["id"]
+
+            # Start acquisition & verify WS binary frame reports ch_count == 4
+            with client.websocket_connect("/ws/stream") as ws:
+                ws.receive_json()
+                assert client.post("/api/session/acquisition/start").status_code == 200
+
+                # Changing channels during SIGNAL must be rejected
+                r_busy = client.post("/api/session/channels", json={"channels": slots})
+                assert r_busy.status_code == 400
+
+                frame_bytes = None
+                for _ in range(30):
+                    msg = ws.receive()
+                    if msg.get("bytes") is not None:
+                        frame_bytes = msg["bytes"]
+                        break
+                assert frame_bytes is not None
+                magic, _ver, _flags, ch_count, sample_count, _dfs, _ts = struct.unpack(
+                    "<2sBBIIfd", frame_bytes[:24]
+                )
+                assert magic == b"EX"
+                assert ch_count == 4
+                assert sample_count > 0
+
+            # Deleting builtin must fail; deleting user preset must succeed
+            assert client.delete("/api/montages/builtin_mi_8ch").status_code == 400
+            assert client.delete(f"/api/montages/{saved['id']}").status_code == 200
+    finally:
+        session.shutdown()
+        montage_store.set_montages_dir(prev_dir)
+
+
+def test_settings_persistence(tmp_path: Path) -> None:
+    prev_file = settings_store.settings_file
+    test_file = tmp_path / "settings.json"
+    settings_store.set_settings_file(test_file)
+    try:
+        with TestClient(app) as client:
+            r_get = client.get("/api/settings")
+            assert r_get.status_code == 200
+            defaults = r_get.json()["settings"]
+            assert defaults["theme"] == "dark"
+            assert defaults["waveform"]["window_sec"] == 5
+
+            r_put = client.put(
+                "/api/settings",
+                json={
+                    "theme": "light",
+                    "waveform": {
+                        "window_sec": 20,
+                        "scale_uv": 200,
+                    },
+                },
+            )
+            assert r_put.status_code == 200
+            updated = r_put.json()["settings"]
+            assert updated["theme"] == "light"
+            assert updated["waveform"]["window_sec"] == 20
+            assert updated["waveform"]["scale_uv"] == 200
+            assert updated["waveform"]["page_size"] == 16
+            assert updated["waveform"]["filter"]["notch_hz"] == 50.0
+
+            # Verify persisted on disk across fresh SettingsStore instance
+            reloaded = SettingsStore(test_file).load()
+            assert reloaded["theme"] == "light"
+            assert reloaded["waveform"]["window_sec"] == 20
+
+            r_reset = client.post("/api/settings/reset")
+            assert r_reset.status_code == 200
+            assert r_reset.json()["settings"]["waveform"]["window_sec"] == 5
+    finally:
+        settings_store.set_settings_file(prev_file)
+        sync_session_filter_from_settings()

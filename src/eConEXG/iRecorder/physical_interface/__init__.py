@@ -2,8 +2,17 @@ def get_interface(dev_type, queue):
     from platform import system
 
     if dev_type in ["W8", "W16"]:
-        if system() == "Windows":
+        sys_name = system()
+        if sys_name == "Windows":
             from .bt import bt
+
+            return bt(dev_type, queue)
+        elif sys_name == "Linux":
+            from .bt_linux import btLinux as bt
+
+            return bt(dev_type, queue)
+        elif sys_name == "Darwin":
+            from .bt_macos import btMacOS as bt
 
             return bt(dev_type, queue)
         else:
@@ -29,8 +38,13 @@ def get_interface(dev_type, queue):
 
 
 def get_sock(TYPE):
+    from platform import system
+
     if TYPE in ["W8", "W16"]:
-        from .device_socket import bluetooth_socket as sock
+        if system() == "Darwin":
+            from .device_socket import bluetooth_serial_socket as sock
+        else:
+            from .device_socket import bluetooth_socket as sock
     elif TYPE in ["W32"]:
         from .device_socket import wifi_socket as sock
     elif "USB" in TYPE:

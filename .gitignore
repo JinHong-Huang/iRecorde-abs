@@ -166,3 +166,14 @@ cython_debug/
 #  and can be added to the global gitignore or merged into this file.  For a more nuclear
 #  option (not recommended) you can uncomment the following to ignore the entire idea folder.
 .idea/
+
+# Web app
+!web_app/packaging/*.spec
+web_app/frontend/node_modules/
+web_app/backend/static/
+web_app/recordings/
+web_app/montages/
+web_app/settings.json
+web_app/.venv/
+dist_out/
+build_out/

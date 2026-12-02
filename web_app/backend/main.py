@@ -1,0 +1,507 @@
+from __future__ import annotations
+
+import asyncio
+import socket
+import sys
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any, Callable, Optional
+
+from fastapi import Body, FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+from .adapters.registry import get_catalog
+from .adapters.triggerbox import TriggerController
+from .core.montage_store import MontageStore
+from .core.session import AcquisitionSession
+from .core.settings_store import SettingsStore
+from .core.signal_proc import FilterConfig
+
+
+def resolve_static_dir() -> Path:
+    if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
+        return Path(sys._MEIPASS) / "static"
+    return Path(__file__).resolve().parent / "static"
+
+
+def resolve_recordings_dir() -> Path:
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().parent / "recordings"
+    return Path(__file__).resolve().parent.parent / "recordings"
+
+
+def resolve_montages_dir() -> Path:
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().parent / "montages"
+    return Path(__file__).resolve().parent.parent / "montages"
+
+
+def resolve_settings_file() -> Path:
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().parent / "settings.json"
+    return Path(__file__).resolve().parent.parent / "settings.json"
+
+
+def _get_lan_urls(port: Optional[int]) -> list[str]:
+    ips: list[str] = []
+    try:
+        hostname = socket.gethostname()
+        for info in socket.getaddrinfo(hostname, None, family=socket.AF_INET):
+            ip = info[4][0]
+            if not ip.startswith("127.") and ip not in ips:
+                ips.append(ip)
+    except OSError:
+        pass
+    suffix = f":{port}" if port else ""
+    return [f"http://{ip}{suffix}" for ip in ips]
+
+
+class ScanRequest(BaseModel):
+    device_key: str
+    subtype: Optional[str] = None
+
+
+class ConnectRequest(BaseModel):
+    device_key: str
+    target: Optional[str] = None
+    fs: int = 500
+    subtype: Optional[str] = None
+
+
+class FilterRequest(BaseModel):
+    detrend: bool = True
+    notch_hz: Optional[float] = None
+    highpass_hz: Optional[float] = None
+    lowpass_hz: Optional[float] = None
+
+
+class BdfStartRequest(BaseModel):
+    filename: Optional[str] = None
+
+
+class MarkerLabelRequest(BaseModel):
+    label: str = Field(..., min_length=1, max_length=64)
+
+
+class LslToggleRequest(BaseModel):
+    enabled: bool
+
+
+class ExtraActionRequest(BaseModel):
+    action: str
+    params: dict[str, Any] = Field(default_factory=dict)
+
+
+class TriggerConnectRequest(BaseModel):
+    kind: str  # wired | wireless | light_stimulator
+    port: Optional[str] = None
+
+
+class TriggerMarkerRequest(BaseModel):
+    code: int = Field(..., ge=1, le=255)
+
+
+class LightModeRequest(BaseModel):
+    mode: str  # vep | erp
+    freqs: list[float] = Field(default_factory=lambda: [10.0, 12.0, 15.0, 0.0, 0.0, 0.0])
+    erp_freq: float = 10.0
+
+
+class ChannelSlotModel(BaseModel):
+    hw_index: int = Field(..., ge=0)
+    label: str = ""
+    enabled: bool = True
+
+
+class SaveMontageRequest(BaseModel):
+    id: Optional[str] = None
+    name: str = Field(..., min_length=1, max_length=80)
+    description: str = Field("", max_length=200)
+    max_channels: int = Field(..., ge=1, le=256)
+    montage_system: str = "10-10"
+    channels: list[ChannelSlotModel]
+
+
+class ApplyChannelsRequest(BaseModel):
+    channels: list[ChannelSlotModel]
+    preset_id: Optional[str] = None
+
+
+session = AcquisitionSession(recordings_dir=resolve_recordings_dir())
+montage_store = MontageStore(montages_dir=resolve_montages_dir())
+settings_store = SettingsStore(settings_file=resolve_settings_file())
+trigger_ctrl = TriggerController()
+
+
+def sync_session_filter_from_settings() -> None:
+    loaded = settings_store.load()
+    filt = loaded.get("waveform", {}).get("filter", {})
+    session.update_filter(
+        FilterConfig(
+            detrend=bool(filt.get("detrend", True)),
+            notch_hz=filt.get("notch_hz", 50.0),
+            highpass_hz=filt.get("highpass_hz", 1.0),
+            lowpass_hz=filt.get("lowpass_hz", 45.0),
+        )
+    )
+
+
+sync_session_filter_from_settings()
+_shutdown_hook: Optional[Callable[[], None]] = None
+_runtime_info: dict[str, Any] = {"host": "127.0.0.1", "port": None}
+
+
+def set_shutdown_hook(hook: Callable[[], None]) -> None:
+    global _shutdown_hook
+    _shutdown_hook = hook
+
+
+def set_runtime_info(host: str, port: int) -> None:
+    _runtime_info["host"] = host
+    _runtime_info["port"] = port
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    yield
+    session.shutdown()
+    try:
+        trigger_ctrl.disconnect()
+    except Exception:
+        pass
+
+
+app = FastAPI(title="eConEXG Web Console", version="0.1.0", lifespan=lifespan)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+@app.get("/api/health")
+def health() -> dict[str, Any]:
+    port = _runtime_info.get("port")
+    return {
+        "status": "ok",
+        "host": _runtime_info.get("host"),
+        "port": port,
+        "lan_urls": _get_lan_urls(port),
+        "static_ready": (resolve_static_dir() / "index.html").exists(),
+    }
+
+
+@app.get("/api/devices/catalog")
+def devices_catalog() -> dict[str, Any]:
+    return get_catalog()
+
+
+@app.post("/api/devices/scan")
+def devices_scan(req: ScanRequest) -> dict[str, Any]:
+    try:
+        devices = session.scan(req.device_key, req.subtype)
+        return {"devices": devices}
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/session/status")
+def session_status() -> dict[str, Any]:
+    return session.status()
+
+
+@app.post("/api/session/connect")
+def session_connect(req: ConnectRequest) -> dict[str, Any]:
+    try:
+        return session.connect(
+            device_key=req.device_key,
+            target=req.target,
+            fs=req.fs,
+            subtype=req.subtype,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/session/disconnect")
+def session_disconnect() -> dict[str, Any]:
+    return session.disconnect()
+
+
+@app.post("/api/session/acquisition/start")
+def session_acquisition_start() -> dict[str, Any]:
+    try:
+        return session.start_acquisition()
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/session/acquisition/stop")
+def session_acquisition_stop() -> dict[str, Any]:
+    try:
+        return session.stop_acquisition()
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/session/impedance/start")
+def session_impedance_start() -> dict[str, Any]:
+    try:
+        return session.start_impedance()
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/session/impedance/stop")
+def session_impedance_stop() -> dict[str, Any]:
+    try:
+        return session.stop_impedance()
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/session/filter")
+def session_filter(req: FilterRequest) -> dict[str, Any]:
+    cfg = FilterConfig(
+        detrend=req.detrend,
+        notch_hz=req.notch_hz,
+        highpass_hz=req.highpass_hz,
+        lowpass_hz=req.lowpass_hz,
+    )
+    return session.update_filter(cfg)
+
+
+@app.get("/api/settings")
+def get_settings() -> dict[str, Any]:
+    return {
+        "settings": settings_store.load(),
+        "settings_file": str(settings_store.settings_file),
+    }
+
+
+@app.put("/api/settings")
+def update_settings(patch: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    try:
+        return {"settings": settings_store.update(patch)}
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/settings/reset")
+def reset_settings() -> dict[str, Any]:
+    fresh = settings_store.reset()
+    sync_session_filter_from_settings()
+    return {"settings": fresh}
+
+
+@app.get("/api/montages")
+def list_montages() -> dict[str, Any]:
+    return {
+        "presets": montage_store.list_presets(),
+        "last_used": montage_store.get_last_used_map(),
+        "montages_dir": str(montage_store.montages_dir),
+    }
+
+
+@app.post("/api/montages")
+def save_montage(req: SaveMontageRequest) -> dict[str, Any]:
+    try:
+        preset = montage_store.save_preset(
+            name=req.name,
+            channels=[slot.model_dump() for slot in req.channels],
+            max_channels=req.max_channels,
+            montage_system=req.montage_system,
+            description=req.description,
+            preset_id=req.id,
+        )
+        return {"preset": preset}
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.delete("/api/montages/{preset_id}")
+def delete_montage(preset_id: str) -> dict[str, Any]:
+    try:
+        montage_store.delete_preset(preset_id)
+        return {"ok": True}
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/session/channels")
+def session_channels(req: ApplyChannelsRequest) -> dict[str, Any]:
+    try:
+        status = session.apply_channel_layout(
+            layout=[slot.model_dump() for slot in req.channels],
+            preset_id=req.preset_id,
+        )
+        if req.preset_id and status.get("device_key"):
+            montage_store.set_last_used(
+                str(status["device_key"]),
+                status.get("subtype"),
+                req.preset_id,
+            )
+        return status
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/session/bdf/start")
+def session_bdf_start(req: BdfStartRequest) -> dict[str, Any]:
+    try:
+        return session.start_bdf(req.filename)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/session/bdf/stop")
+def session_bdf_stop() -> dict[str, Any]:
+    try:
+        return session.stop_bdf()
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/session/bdf/marker")
+def session_bdf_marker(req: MarkerLabelRequest) -> dict[str, Any]:
+    try:
+        session.send_bdf_marker(req.label)
+        return {"ok": True}
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/session/lsl")
+def session_lsl(req: LslToggleRequest) -> dict[str, Any]:
+    try:
+        return session.set_lsl(req.enabled)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/session/action")
+def session_action(req: ExtraActionRequest) -> dict[str, Any]:
+    try:
+        return session.extra_action(req.action, req.params)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/trigger/ports")
+def trigger_ports() -> dict[str, Any]:
+    return {"ports": trigger_ctrl.list_ports()}
+
+
+@app.get("/api/trigger/status")
+def trigger_status() -> dict[str, Any]:
+    return trigger_ctrl.status()
+
+
+@app.post("/api/trigger/connect")
+def trigger_connect(req: TriggerConnectRequest) -> dict[str, Any]:
+    try:
+        return trigger_ctrl.connect(req.kind, req.port)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/trigger/disconnect")
+def trigger_disconnect() -> dict[str, Any]:
+    return trigger_ctrl.disconnect()
+
+
+@app.post("/api/trigger/marker")
+def trigger_marker(req: TriggerMarkerRequest) -> dict[str, Any]:
+    try:
+        trigger_ctrl.send_marker(req.code)
+        return {"ok": True, "code": req.code}
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/trigger/light")
+def trigger_light(req: LightModeRequest) -> dict[str, Any]:
+    try:
+        if req.mode == "vep":
+            trigger_ctrl.set_light_vep(req.freqs)
+        elif req.mode == "erp":
+            trigger_ctrl.set_light_erp(req.erp_freq)
+        else:
+            raise ValueError(f"Unsupported light mode: {req.mode}")
+        return {"ok": True}
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/system/shutdown")
+async def system_shutdown() -> dict[str, Any]:
+    async def _delayed_exit() -> None:
+        await asyncio.sleep(0.15)
+        session.shutdown()
+        try:
+            trigger_ctrl.disconnect()
+        except Exception:
+            pass
+        if _shutdown_hook is not None:
+            _shutdown_hook()
+
+    asyncio.create_task(_delayed_exit())
+    return {"ok": True, "message": "Shutting down server."}
+
+
+@app.websocket("/ws/stream")
+async def ws_stream(websocket: WebSocket) -> None:
+    await websocket.accept()
+    loop = asyncio.get_running_loop()
+    sub = session.subscribe(loop)
+    try:
+        await websocket.send_json({"type": "status", "status": session.status()})
+        while True:
+            item = await sub.queue.get()
+            if isinstance(item, (bytes, bytearray)):
+                await websocket.send_bytes(bytes(item))
+            else:
+                await websocket.send_json(item)
+    except WebSocketDisconnect:
+        pass
+    finally:
+        session.unsubscribe(sub)
+
+
+_STATIC_DIR = resolve_static_dir()
+_ASSETS_DIR = _STATIC_DIR / "assets"
+if _ASSETS_DIR.is_dir():
+    app.mount("/assets", StaticFiles(directory=str(_ASSETS_DIR)), name="assets")
+
+
+@app.get("/{full_path:path}")
+def serve_spa(full_path: str):
+    if full_path.startswith("api/") or full_path.startswith("ws/"):
+        raise HTTPException(status_code=404, detail="Not found")
+
+    if _STATIC_DIR.is_dir():
+        candidate = (_STATIC_DIR / full_path).resolve()
+        if (
+            full_path
+            and candidate.is_file()
+            and str(candidate).startswith(str(_STATIC_DIR.resolve()))
+        ):
+            return FileResponse(str(candidate))
+        index_file = _STATIC_DIR / "index.html"
+        if index_file.is_file():
+            return FileResponse(str(index_file))
+
+    return JSONResponse(
+        status_code=503,
+        content={
+            "detail": "Frontend build not found in web_app/backend/static/. Run `npm run build` inside web_app/frontend/.",
+        },
+    )

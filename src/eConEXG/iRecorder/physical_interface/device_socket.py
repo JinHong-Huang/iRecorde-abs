@@ -44,8 +44,72 @@ class wifi_socket:
         pass
 
 
+class bluetooth_serial_socket:
+    """Serial SPP transport (macOS /dev/cu.* and Linux /dev/rfcomm*) using wireless single-byte protocol."""
+
+    def __init__(self, sock_args) -> None:
+        from serial import Serial
+
+        self.delay = 0.2
+        self.__sock_args = sock_args
+        self.length = sock_args["_length"] * 10
+        self.__socket = Serial(self.__sock_args["sock"], baudrate=115200, timeout=5)
+        time.sleep(self.delay)
+
+    def close_socket(self):
+        if self.__socket is None:
+            return
+        try:
+            self.__socket.write(b"R")
+            self.__socket.flush()
+            time.sleep(self.delay)
+        except Exception:
+            pass
+        try:
+            self.__socket.close()
+        finally:
+            self.__socket = None
+
+    def start_impe(self):
+        self.__socket.write(b"Z")
+        self.__socket.flush()
+        time.sleep(self.delay)
+
+    def start_data(self):
+        self.__socket.write(b"W")
+        self.__socket.flush()
+        time.sleep(self.delay)
+
+    def recv_socket(self, buffersize: Optional[int] = None):
+        if buffersize is None:
+            buffersize = self.length
+        return self.__socket.read(buffersize)
+
+    def stop_recv(self):
+        self.__socket.write(b"R")
+        self.__socket.flush()
+        time.sleep(self.delay)
+
+    def send_heartbeat(self):
+        self.__socket.write(b"B")
+        self.__socket.flush()
+        time.sleep(self.delay)
+        raw = self.__socket.read(1)
+        if not raw:
+            raise Exception("Device not ready, please retry.")
+        return int.from_bytes(raw, byteorder="big")
+
+    def set_fs(self, fs):
+        pass
+
+
 class bluetooth_socket:
     def __init__(self, sock_args) -> None:
+        self.__serial_delegate = None
+        if isinstance(sock_args.get("sock"), str):
+            self.__serial_delegate = bluetooth_serial_socket(sock_args)
+            return
+
         from socket import AF_BLUETOOTH, socket, SOCK_STREAM, BTPROTO_RFCOMM
 
         self.delay = 0.2
@@ -57,6 +121,9 @@ class bluetooth_socket:
         time.sleep(self.delay)
 
     def close_socket(self):
+        if self.__serial_delegate is not None:
+            self.__serial_delegate.close_socket()
+            return
         try:
             self.__socket.shutdown(2)
         finally:
@@ -65,23 +132,36 @@ class bluetooth_socket:
         self.__socket = None
 
     def start_impe(self):
+        if self.__serial_delegate is not None:
+            self.__serial_delegate.start_impe()
+            return
         self.__socket.send(b"Z")
         time.sleep(self.delay)
 
     def start_data(self):
+        if self.__serial_delegate is not None:
+            self.__serial_delegate.start_data()
+            return
         self.__socket.send(b"W")
         time.sleep(self.delay)
 
     def recv_socket(self, buffersize: Optional[int] = None):
+        if self.__serial_delegate is not None:
+            return self.__serial_delegate.recv_socket(buffersize)
         if buffersize is None:
             buffersize = self.length
         return self.__socket.recv(buffersize)
 
     def stop_recv(self):
+        if self.__serial_delegate is not None:
+            self.__serial_delegate.stop_recv()
+            return
         self.__socket.send(b"R")
         time.sleep(self.delay)
 
     def send_heartbeat(self):
+        if self.__serial_delegate is not None:
+            return self.__serial_delegate.send_heartbeat()
         self.__socket.send(b"B")
         time.sleep(self.delay)
         bettery = int.from_bytes(self.recv_socket(1), byteorder="big")

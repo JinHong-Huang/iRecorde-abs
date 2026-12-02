@@ -1,0 +1,587 @@
+import { defineStore } from 'pinia'
+import { computed, ref } from 'vue'
+import {
+  api,
+  StreamClient,
+  type BinaryWaveFrame,
+  type ChannelSlot,
+  type DeepPartial,
+  type DeviceCatalog,
+  type FilterConfig,
+  type HealthInfo,
+  type MontagePreset,
+  type ScanItem,
+  type SessionStatus,
+  type TriggerStatus,
+  type UserSettings,
+} from '../api/client'
+
+const DEFAULT_UI_SETTINGS: UserSettings = {
+  theme: 'dark',
+  waveform: {
+    window_sec: 5,
+    scale_uv: 100,
+    page_size: 16,
+    filter: {
+      detrend: true,
+      notch_hz: 50,
+      highpass_hz: 1,
+      lowpass_hz: 45,
+    },
+  },
+  device: {
+    device_key: 'mock',
+    subtype: 'Mock-16',
+    fs: 500,
+    manual_target: '',
+  },
+  montage: {
+    system: '10-10',
+    show_guides: true,
+    show_lobes: false,
+    offline_max_channels: 8,
+  },
+  impedance: {
+    view_mode: 'scalp',
+  },
+  trigger: {
+    kind: 'wired',
+    port: '',
+  },
+}
+
+function deepMergeObjects<T extends Record<string, any>>(base: T, patch: Record<string, any>): T {
+  const out: Record<string, any> = { ...base }
+  for (const key of Object.keys(patch)) {
+    const val = patch[key]
+    if (
+      val !== undefined &&
+      val !== null &&
+      typeof val === 'object' &&
+      !Array.isArray(val) &&
+      typeof out[key] === 'object' &&
+      out[key] !== null &&
+      !Array.isArray(out[key])
+    ) {
+      out[key] = deepMergeObjects(out[key], val)
+    } else if (val !== undefined) {
+      out[key] = val
+    }
+  }
+  return out as T
+}
+
+function loadCachedSettings(): UserSettings {
+  try {
+    const raw = localStorage.getItem('econexg-settings')
+    if (raw) {
+      const parsed = JSON.parse(raw) as Record<string, unknown>
+      if (parsed && typeof parsed === 'object') {
+        return deepMergeObjects(DEFAULT_UI_SETTINGS, parsed)
+      }
+    }
+  } catch {
+    // ignore malformed storage
+  }
+  const legacyTheme = localStorage.getItem('econexg-theme')
+  return {
+    ...DEFAULT_UI_SETTINGS,
+    theme: legacyTheme === 'light' ? 'light' : 'dark',
+  }
+}
+
+export interface LogEntry {
+  id: number
+  time: string
+  level: 'info' | 'warn' | 'error'
+  text: string
+}
+
+type WaveListener = (frame: BinaryWaveFrame) => void
+type TriggerListener = (code: number, sampleOffset: number, timestampMs: number) => void
+
+export const useSessionStore = defineStore('session', () => {
+  const health = ref<HealthInfo | null>(null)
+  const catalog = ref<DeviceCatalog>({ host_os: '', host_arch: '', devices: [] })
+  const status = ref<SessionStatus>({
+    state: 'DISCONNECTED',
+    device_key: null,
+    subtype: null,
+    target: null,
+    name: null,
+    fs: 0,
+    display_fs: 0,
+    actual_fs: 0,
+    max_channels: 0,
+    channels: [],
+    channel_layout: [],
+    default_channel_layout: [],
+    active_preset_id: null,
+    capabilities: null,
+    filter: { detrend: true, notch_hz: null, highpass_hz: null, lowpass_hz: null },
+    bdf: { active: false, path: null, elapsed_sec: 0 },
+    lsl_active: false,
+    battery: null,
+    packet_drop: 0,
+    last_error: null,
+    extra: {},
+    recordings_dir: '',
+  })
+
+  const triggerStatus = ref<TriggerStatus>({ connected: false, kind: null, port: null })
+  const triggerPorts = ref<ScanItem[]>([])
+  const scanResults = ref<ScanItem[]>([])
+  const impedanceValues = ref<(number | null)[]>([])
+  const montages = ref<MontagePreset[]>([])
+  const lastUsedMontages = ref<Record<string, string>>({})
+  const montagesDir = ref('')
+  const wsConnected = ref(false)
+  const busy = ref(false)
+  const scanning = ref(false)
+  const serverExited = ref(false)
+  const logs = ref<LogEntry[]>([])
+
+  const settings = ref<UserSettings>(loadCachedSettings())
+  const settingsLoaded = ref(false)
+  const theme = computed(() => settings.value.theme)
+  document.documentElement.dataset.theme = settings.value.theme
+
+  let pendingSettingsPatch: DeepPartial<UserSettings> | null = null
+  let flushTimer: number | null = null
+
+  function mirrorSettingsToStorage(next: UserSettings): void {
+    try {
+      localStorage.setItem('econexg-settings', JSON.stringify(next))
+      localStorage.setItem('econexg-theme', next.theme)
+    } catch {
+      // ignore storage quota errors
+    }
+  }
+
+  function patchSettings(patch: DeepPartial<UserSettings>): void {
+    const merged = deepMergeObjects(settings.value, patch as Record<string, any>)
+    settings.value = merged
+    document.documentElement.dataset.theme = merged.theme
+    mirrorSettingsToStorage(merged)
+
+    pendingSettingsPatch = pendingSettingsPatch
+      ? deepMergeObjects(pendingSettingsPatch as Record<string, any>, patch as Record<string, any>)
+      : (patch as DeepPartial<UserSettings>)
+
+    if (flushTimer !== null) {
+      window.clearTimeout(flushTimer)
+    }
+    flushTimer = window.setTimeout(async () => {
+      const toSend = pendingSettingsPatch
+      pendingSettingsPatch = null
+      flushTimer = null
+      if (!toSend) return
+      try {
+        await api.updateSettings(toSend)
+      } catch {
+        // Ignore transient offline save errors; localStorage retains copy
+      }
+    }, 250)
+  }
+
+  function setTheme(mode: 'dark' | 'light'): void {
+    patchSettings({ theme: mode })
+  }
+
+  function toggleTheme(): void {
+    setTheme(theme.value === 'dark' ? 'light' : 'dark')
+  }
+
+  let nextLogId = 1
+  const waveListeners = new Set<WaveListener>()
+  const triggerListeners = new Set<TriggerListener>()
+  let streamClient: StreamClient | null = null
+
+  function addLog(text: string, level: 'info' | 'warn' | 'error' = 'info'): void {
+    const now = new Date()
+    const time = now.toTimeString().slice(0, 8)
+    logs.value.unshift({ id: nextLogId++, time, level, text })
+    if (logs.value.length > 40) {
+      logs.value.length = 40
+    }
+  }
+
+  function onWave(fn: WaveListener): () => void {
+    waveListeners.add(fn)
+    return () => waveListeners.delete(fn)
+  }
+
+  function onTrigger(fn: TriggerListener): () => void {
+    triggerListeners.add(fn)
+    return () => triggerListeners.delete(fn)
+  }
+
+  const isConnected = computed(() => status.value.state !== 'DISCONNECTED')
+  const isSignal = computed(() => status.value.state === 'SIGNAL')
+  const isImpedance = computed(() => status.value.state === 'IMPEDANCE')
+
+  async function refreshMontages(): Promise<void> {
+    try {
+      const res = await api.listMontages()
+      montages.value = res.presets
+      lastUsedMontages.value = res.last_used
+      montagesDir.value = res.montages_dir
+    } catch (err) {
+      addLog(`加载电极方案列表失败: ${(err as Error).message}`, 'error')
+    }
+  }
+
+  async function saveMontagePreset(payload: {
+    id?: string | null
+    name: string
+    description: string
+    max_channels: number
+    montage_system: '10-20' | '10-10' | '10-5'
+    channels: ChannelSlot[]
+  }): Promise<MontagePreset> {
+    const res = await api.saveMontage(payload)
+    await refreshMontages()
+    addLog(`已保存电极方案「${res.preset.name}」`)
+    return res.preset
+  }
+
+  async function deleteMontagePreset(presetId: string): Promise<void> {
+    await api.deleteMontage(presetId)
+    await refreshMontages()
+    addLog('已删除电极方案')
+  }
+
+  async function applyChannelLayout(
+    channels: ChannelSlot[],
+    presetId?: string | null,
+  ): Promise<void> {
+    busy.value = true
+    try {
+      status.value = await api.applyChannels(channels, presetId)
+      await refreshMontages()
+      addLog(`已应用电极布置 (${status.value.channels.length} 个启用通道)`)
+    } catch (err) {
+      addLog(`应用电极布置失败: ${(err as Error).message}`, 'error')
+      throw err
+    } finally {
+      busy.value = false
+    }
+  }
+
+  async function init(): Promise<void> {
+    try {
+      const [h, cat, st, trg, mnt, cfg] = await Promise.all([
+        api.health(),
+        api.catalog(),
+        api.status(),
+        api.triggerStatus(),
+        api.listMontages(),
+        api.getSettings(),
+      ])
+      health.value = h
+      catalog.value = cat
+      status.value = st
+      triggerStatus.value = trg
+      montages.value = mnt.presets
+      lastUsedMontages.value = mnt.last_used
+      montagesDir.value = mnt.montages_dir
+      settings.value = deepMergeObjects(DEFAULT_UI_SETTINGS, cfg.settings)
+      document.documentElement.dataset.theme = settings.value.theme
+      mirrorSettingsToStorage(settings.value)
+      settingsLoaded.value = true
+    } catch (err) {
+      addLog(`初始化连接后端失败: ${(err as Error).message}`, 'error')
+      settingsLoaded.value = true
+    }
+
+    if (!streamClient) {
+      streamClient = new StreamClient({
+        onWave: (frame) => {
+          for (const listener of waveListeners) {
+            listener(frame)
+          }
+        },
+        onJson: (msg) => {
+          const type = msg.type
+          if (type === 'status' && msg.status) {
+            status.value = msg.status as SessionStatus
+          } else if (type === 'impedance' && Array.isArray(msg.values)) {
+            impedanceValues.value = msg.values as (number | null)[]
+          } else if (type === 'trigger') {
+            const code = Number(msg.code ?? 0)
+            const offset = Number(msg.sample_offset ?? 0)
+            const ts = Number(msg.timestamp_ms ?? Date.now())
+            for (const listener of triggerListeners) {
+              listener(code, offset, ts)
+            }
+          } else if (type === 'error' && msg.message) {
+            addLog(String(msg.message), 'error')
+          }
+        },
+        onStateChange: (connected) => {
+          wsConnected.value = connected
+        },
+      })
+      streamClient.connect()
+    }
+  }
+
+  async function scanDevices(deviceKey: string, subtype?: string): Promise<void> {
+    scanning.value = true
+    try {
+      const res = await api.scan(deviceKey, subtype)
+      scanResults.value = res.devices
+      addLog(`扫描完成：发现 ${res.devices.length} 个设备`, res.devices.length ? 'info' : 'warn')
+    } catch (err) {
+      addLog(`扫描失败: ${(err as Error).message}`, 'error')
+      scanResults.value = []
+    } finally {
+      scanning.value = false
+    }
+  }
+
+  async function connectDevice(
+    deviceKey: string,
+    target: string | null,
+    fs: number,
+    subtype?: string,
+  ): Promise<void> {
+    busy.value = true
+    try {
+      status.value = await api.connect(deviceKey, target, fs, subtype)
+      impedanceValues.value = []
+      addLog(`已连接 ${status.value.name ?? deviceKey} (${status.value.fs} Hz, ${status.value.channels.length} ch)`)
+    } catch (err) {
+      addLog(`连接失败: ${(err as Error).message}`, 'error')
+      throw err
+    } finally {
+      busy.value = false
+    }
+  }
+
+  async function disconnectDevice(): Promise<void> {
+    busy.value = true
+    try {
+      status.value = await api.disconnect()
+      impedanceValues.value = []
+      addLog('设备已断开')
+    } catch (err) {
+      addLog(`断开失败: ${(err as Error).message}`, 'error')
+    } finally {
+      busy.value = false
+    }
+  }
+
+  async function startAcquisition(): Promise<void> {
+    busy.value = true
+    try {
+      status.value = await api.startAcquisition()
+      addLog('开始信号采集')
+    } catch (err) {
+      addLog(`启动采集失败: ${(err as Error).message}`, 'error')
+    } finally {
+      busy.value = false
+    }
+  }
+
+  async function stopAcquisition(): Promise<void> {
+    busy.value = true
+    try {
+      status.value = await api.stopAcquisition()
+      addLog('已停止采集')
+    } catch (err) {
+      addLog(`停止采集失败: ${(err as Error).message}`, 'error')
+    } finally {
+      busy.value = false
+    }
+  }
+
+  async function startImpedance(): Promise<void> {
+    busy.value = true
+    try {
+      impedanceValues.value = []
+      status.value = await api.startImpedance()
+      addLog('开始阻抗检测')
+    } catch (err) {
+      addLog(`启动阻抗检测失败: ${(err as Error).message}`, 'error')
+    } finally {
+      busy.value = false
+    }
+  }
+
+  async function stopImpedance(): Promise<void> {
+    busy.value = true
+    try {
+      status.value = await api.stopImpedance()
+      addLog('已停止阻抗检测')
+    } catch (err) {
+      addLog(`停止阻抗检测失败: ${(err as Error).message}`, 'error')
+    } finally {
+      busy.value = false
+    }
+  }
+
+  async function updateFilter(filter: FilterConfig): Promise<void> {
+    try {
+      status.value = await api.updateFilter(filter)
+    } catch (err) {
+      addLog(`更新滤波器失败: ${(err as Error).message}`, 'error')
+    }
+  }
+
+  async function startBdf(filename?: string): Promise<void> {
+    try {
+      status.value = await api.startBdf(filename)
+      addLog(`开始录制 BDF: ${status.value.bdf.path ?? ''}`)
+    } catch (err) {
+      addLog(`开始录制失败: ${(err as Error).message}`, 'error')
+    }
+  }
+
+  async function stopBdf(): Promise<void> {
+    try {
+      const prevPath = status.value.bdf.path
+      status.value = await api.stopBdf()
+      addLog(`已保存 BDF 文件${prevPath ? `: ${prevPath}` : ''}`)
+    } catch (err) {
+      addLog(`停止录制失败: ${(err as Error).message}`, 'error')
+    }
+  }
+
+  async function sendBdfMarker(label: string): Promise<void> {
+    try {
+      await api.sendBdfMarker(label)
+      addLog(`已写入打标: ${label}`)
+    } catch (err) {
+      addLog(`打标失败: ${(err as Error).message}`, 'error')
+    }
+  }
+
+  async function toggleLsl(enabled: boolean): Promise<void> {
+    try {
+      status.value = await api.setLsl(enabled)
+      addLog(status.value.lsl_active ? 'LSL 推流已开启' : 'LSL 推流已关闭')
+    } catch (err) {
+      addLog(`LSL 操作失败: ${(err as Error).message}`, 'error')
+    }
+  }
+
+  async function runExtraAction(action: string): Promise<void> {
+    try {
+      const res = await api.extraAction(action)
+      addLog(res.message ?? `执行 ${action} 成功`)
+    } catch (err) {
+      addLog(`操作失败: ${(err as Error).message}`, 'error')
+    }
+  }
+
+  async function refreshTriggerPorts(): Promise<void> {
+    try {
+      const res = await api.triggerPorts()
+      triggerPorts.value = res.ports
+    } catch (err) {
+      addLog(`获取串口失败: ${(err as Error).message}`, 'error')
+    }
+  }
+
+  async function connectTrigger(kind: string, port?: string): Promise<void> {
+    try {
+      triggerStatus.value = await api.triggerConnect(kind, port)
+      addLog(`Trigger 已连接 (${triggerStatus.value.kind})`)
+    } catch (err) {
+      addLog(`Trigger 连接失败: ${(err as Error).message}`, 'error')
+    }
+  }
+
+  async function disconnectTrigger(): Promise<void> {
+    try {
+      triggerStatus.value = await api.triggerDisconnect()
+      addLog('Trigger 已断开')
+    } catch (err) {
+      addLog(`Trigger 断开失败: ${(err as Error).message}`, 'error')
+    }
+  }
+
+  async function sendTriggerMarker(code: number): Promise<void> {
+    try {
+      await api.triggerMarker(code)
+      addLog(`发送硬件 Trigger: ${code}`)
+    } catch (err) {
+      addLog(`发送 Trigger 失败: ${(err as Error).message}`, 'error')
+    }
+  }
+
+  async function setLightStimulator(mode: 'vep' | 'erp', freqs: number[], erpFreq: number): Promise<void> {
+    try {
+      await api.triggerLight(mode, freqs, erpFreq)
+      addLog(`光刺激器已设为 ${mode.toUpperCase()} 模式`)
+    } catch (err) {
+      addLog(`设置光刺激器失败: ${(err as Error).message}`, 'error')
+    }
+  }
+
+  async function shutdownServer(): Promise<void> {
+    try {
+      await api.shutdown()
+      streamClient?.close()
+      serverExited.value = true
+      addLog('后端服务已安全关闭，可以关闭浏览器标签页')
+    } catch (err) {
+      addLog(`关闭服务失败: ${(err as Error).message}`, 'error')
+    }
+  }
+
+  return {
+    health,
+    catalog,
+    status,
+    triggerStatus,
+    triggerPorts,
+    scanResults,
+    impedanceValues,
+    montages,
+    lastUsedMontages,
+    montagesDir,
+    wsConnected,
+    busy,
+    scanning,
+    serverExited,
+    logs,
+    settings,
+    settingsLoaded,
+    theme,
+    isConnected,
+    isSignal,
+    isImpedance,
+    setTheme,
+    toggleTheme,
+    patchSettings,
+    addLog,
+    onWave,
+    onTrigger,
+    init,
+    refreshMontages,
+    saveMontagePreset,
+    deleteMontagePreset,
+    applyChannelLayout,
+    scanDevices,
+    connectDevice,
+    disconnectDevice,
+    startAcquisition,
+    stopAcquisition,
+    startImpedance,
+    stopImpedance,
+    updateFilter,
+    startBdf,
+    stopBdf,
+    sendBdfMarker,
+    toggleLsl,
+    runExtraAction,
+    refreshTriggerPorts,
+    connectTrigger,
+    disconnectTrigger,
+    sendTriggerMarker,
+    setLightStimulator,
+    shutdownServer,
+  }
+})
