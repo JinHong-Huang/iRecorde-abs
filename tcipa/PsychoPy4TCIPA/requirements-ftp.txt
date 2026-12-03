@@ -1,0 +1,2 @@
+# Optional FTP server (loopback or trusted LAN); clients use standard-library ftplib.
+pyftpdlib==2.1.0

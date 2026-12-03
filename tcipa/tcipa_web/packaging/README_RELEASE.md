@@ -1,0 +1,38 @@
+# TCIPA Web (持续注意力实验 & TriggerBox 联动平台)
+
+开箱即用的跨平台 TCIPA 认知持续注意力实验软件（基于 Vue 3 + FastAPI + pyserial 独立打包，无需安装 Python / PsychoPy / Node.js，内置全部图元、Hurst 指数计算与多模式 TriggerBox 打标）。
+
+## 快速使用
+
+### Windows (amd64)
+1. 解压压缩包后双击运行 **`TCIPA-Web.exe`**。
+2. 程序会自动查找空闲端口（默认从 `18090` 起）并打开默认浏览器进入实验设置页。
+3. 实验结果（`.csv` 与 `.json`）与配置文件 `config.ini` 默认保存在程序同级 `data/` 目录与同级目录中。
+
+### Linux (amd64 / arm64, Ubuntu 22.04+ / Debian 12+)
+1. 如需通过串口直连硬件 TriggerBox（`wireless` / `wired` 模式），首次运行前建议先配置串口权限（仅需一次）：
+   ```bash
+   chmod +x TCIPA-Web install_udev_rules.sh
+   sudo ./install_udev_rules.sh
+   ```
+   > 重新登录或重新插拔 TriggerBox 后串口权限生效。
+2. 启动程序：
+   ```bash
+   ./TCIPA-Web
+   ```
+
+## 双屏监控与实验操作
+- 点击右上角 **「打开副屏监控 (/monitor)」**（或直接访问 `http://127.0.0.1:<port>/monitor`）可在另一块显示器实时查看试次进度、正确率、反应时、Hurst 指数及 Trigger 发送日志。
+- 进入实验前可通过 **「答题规则与示例」** 或说明页 5 格热身试做熟悉规则；正式实验支持键盘（`J` = Ignore、`K` = Yes、`L` = No）或鼠标/触屏按键。
+
+## 联合采集与打标模式
+1. **无线直连 TriggerBox (`wireless`)**：电脑连接 433 MHz 无线发射器后，在 TCIPA Web 中选择串口连接（软件会自动优先筛选 `wireless` 串口并跳过 `iRecorder` 放大器串口）。
+2. **有线串口 TriggerBox (`wired`)**：直接连接带串口的 TriggerBox 硬件，波特率自动配置。
+3. **HTTP Relay 联合转发 (`http_relay`)**：当本机同时运行 `eConEXG-Web`（例如通过 USB 串口连接在 `eConEXG-Web` 上控制 TriggerBox）时，可在 TCIPA Web 中将打标模式设为 `http_relay`（默认转发至 `http://127.0.0.1:18080`），实现双软件无串口冲突协同打标。
+
+## 常用启动参数
+- `--host 0.0.0.0`：允许局域网内其他设备（如平板/被试端屏幕）通过浏览器访问。
+- `--port 18090`：指定固定监听端口（默认自动选择空闲端口）。
+- `--no-browser`：仅启动本地服务，不自动打开浏览器。
+- `--data-dir /path/to/dir`：自定义实验 `.csv` / `.json` 结果保存目录（默认为程序同级 `data/` 目录）。
+- `--config-file /path/to/config.ini`：自定义配置文件路径（默认为程序同级 `config.ini`）。

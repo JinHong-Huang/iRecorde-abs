@@ -48,6 +48,184 @@ def test_stream_filter_dc_and_notch() -> None:
     assert amp_50 < amp_10 * 0.25
 
 
+def _tone_amplitudes(samples: np.ndarray, fs: int, targets: list[float]) -> list[float]:
+    fft_vals = np.abs(np.fft.rfft(samples))
+    freqs = np.fft.rfftfreq(samples.shape[0], d=1.0 / fs)
+    return [float(fft_vals[np.argmin(np.abs(freqs - f))]) for f in targets]
+
+
+def test_stream_filter_bandpass_and_bandstop_1_46hz() -> None:
+    fs = 500
+    t = np.arange(fs * 3, dtype=np.float64)[:, None] / fs
+    raw = (
+        25.0 * np.sin(2.0 * math.pi * 0.3 * t)
+        + 30.0 * np.sin(2.0 * math.pi * 10.0 * t)
+        + 30.0 * np.sin(2.0 * math.pi * 80.0 * t)
+    ).astype(np.float32)
+
+    raw_tail = raw[fs * 2 :, 0]
+    raw_03, raw_10, raw_80 = _tone_amplitudes(raw_tail, fs, [0.3, 10.0, 80.0])
+
+    bp = StreamFilter()
+    bp.configure(
+        FilterConfig(mode="bandpass", low_hz=1.0, high_hz=46.0, detrend=False, notch_hz=None, order=4),
+        fs=fs,
+        n_channels=1,
+    )
+    bp_out = bp.process(raw)
+    bp_03, bp_10, bp_80 = _tone_amplitudes(bp_out[fs * 2 :, 0], fs, [0.3, 10.0, 80.0])
+    assert bp_10 > raw_10 * 0.8
+    assert bp_03 < bp_10 * 0.15
+    assert bp_80 < bp_10 * 0.2
+
+    bs = StreamFilter()
+    bs.configure(
+        FilterConfig(mode="bandstop", low_hz=1.0, high_hz=46.0, detrend=False, notch_hz=None, order=4),
+        fs=fs,
+        n_channels=1,
+    )
+    bs_out = bs.process(raw)
+    _bs_03, bs_10, bs_80 = _tone_amplitudes(bs_out[fs * 2 :, 0], fs, [0.3, 10.0, 80.0])
+    assert bs_80 > raw_80 * 0.8
+    assert bs_10 < bs_80 * 0.05
+
+
+def test_stream_filter_per_channel_overrides_and_state_preservation() -> None:
+    fs = 500
+    t = np.arange(fs * 4, dtype=np.float64) / fs
+    sig = (25.0 * np.sin(2.0 * math.pi * 10.0 * t) + 25.0 * np.sin(2.0 * math.pi * 80.0 * t)).astype(
+        np.float32
+    )
+    chunk_all = np.column_stack([sig, sig, sig])
+
+    cfg1 = FilterConfig.from_dict(
+        {
+            "mode": "bandpass",
+            "low_hz": 1.0,
+            "high_hz": 46.0,
+            "detrend": False,
+            "notch_hz": None,
+            "order": 4,
+            "channel_overrides": {
+                "5": {"mode": "bandstop", "low_hz": 1.0, "high_hz": 46.0, "detrend": False, "notch_hz": None},
+                "7": {"mode": "off", "detrend": False, "notch_hz": None},
+            },
+        }
+    )
+    filt = StreamFilter()
+    filt.configure(cfg1, fs=fs, n_channels=3, channel_ids=[2, 5, 7])
+    out1 = filt.process(chunk_all[: fs * 3])
+    tail = out1[fs * 2 :]
+
+    ch2_10, ch2_80 = _tone_amplitudes(tail[:, 0], fs, [10.0, 80.0])
+    ch5_10, ch5_80 = _tone_amplitudes(tail[:, 1], fs, [10.0, 80.0])
+    ch7_10, ch7_80 = _tone_amplitudes(tail[:, 2], fs, [10.0, 80.0])
+
+    # hw=2 follows global bandpass (keeps 10Hz, rejects 80Hz)
+    assert ch2_80 < ch2_10 * 0.2
+    # hw=5 uses bandstop override (rejects 10Hz, keeps 80Hz)
+    assert ch5_10 < ch5_80 * 0.05
+    # hw=7 uses off override (keeps both)
+    assert ch7_10 > ch2_10 * 0.8 and ch7_80 > ch5_80 * 0.8
+
+    # Update only hw=5 override -> hw=2 must continue smoothly without reset spike
+    cfg2 = FilterConfig.from_dict(
+        {
+            "mode": "bandpass",
+            "low_hz": 1.0,
+            "high_hz": 46.0,
+            "detrend": False,
+            "notch_hz": None,
+            "order": 4,
+            "channel_overrides": {
+                "5": {"mode": "off", "detrend": False, "notch_hz": None},
+                "7": {"mode": "off", "detrend": False, "notch_hz": None},
+            },
+        }
+    )
+    filt.update_config(cfg2)
+    out2 = filt.process(chunk_all[fs * 3 :])
+    # Compare first 50 samples against steady-state tail amplitude (no huge initial spike)
+    assert float(np.max(np.abs(out2[:50, 0]))) < 35.0
+    next_10, next_80 = _tone_amplitudes(out2[:, 1], fs, [10.0, 80.0])
+    assert next_10 > next_80 * 0.8
+
+
+def test_filter_api_validation_and_override_persistence(tmp_path: Path) -> None:
+    prev_file = settings_store.settings_file
+    test_file = tmp_path / "settings.json"
+    settings_store.set_settings_file(test_file)
+    try:
+        with TestClient(app) as client:
+            r_bad = client.post(
+                "/api/session/filter",
+                json={"mode": "bandstop", "low_hz": 50.0, "high_hz": 10.0, "detrend": True},
+            )
+            assert r_bad.status_code == 400
+
+            r_ok = client.post(
+                "/api/session/filter",
+                json={
+                    "mode": "bandpass",
+                    "low_hz": 1.0,
+                    "high_hz": 46.0,
+                    "detrend": True,
+                    "notch_hz": 50.0,
+                    "channel_overrides": {
+                        "0": {
+                            "mode": "bandstop",
+                            "low_hz": 1.0,
+                            "high_hz": 46.0,
+                            "detrend": False,
+                            "notch_hz": None,
+                        }
+                    },
+                },
+            )
+            assert r_ok.status_code == 200
+            filt_state = r_ok.json()["filter"]
+            assert filt_state["mode"] == "bandpass"
+            assert filt_state["low_hz"] == 1.0
+            assert filt_state["high_hz"] == 46.0
+            assert filt_state["channel_overrides"]["0"]["mode"] == "bandstop"
+
+            r_put1 = client.put(
+                "/api/settings",
+                json={
+                    "waveform": {
+                        "filter": {
+                            "mode": "bandpass",
+                            "low_hz": 1.0,
+                            "high_hz": 46.0,
+                            "channel_overrides": {
+                                "0": {
+                                    "mode": "bandstop",
+                                    "low_hz": 1.0,
+                                    "high_hz": 46.0,
+                                    "detrend": False,
+                                    "notch_hz": None,
+                                }
+                            },
+                        }
+                    }
+                },
+            )
+            assert r_put1.status_code == 200
+            assert "0" in r_put1.json()["settings"]["waveform"]["filter"]["channel_overrides"]
+
+            # Clearing channel_overrides must atomically delete previous keys on disk
+            r_put2 = client.put(
+                "/api/settings",
+                json={"waveform": {"filter": {"channel_overrides": {}}}},
+            )
+            assert r_put2.status_code == 200
+            assert r_put2.json()["settings"]["waveform"]["filter"]["channel_overrides"] == {}
+            assert SettingsStore(test_file).load()["waveform"]["filter"]["channel_overrides"] == {}
+    finally:
+        settings_store.set_settings_file(prev_file)
+        sync_session_filter_from_settings()
+
+
 def test_health_and_catalog() -> None:
     with TestClient(app) as client:
         r_health = client.get("/api/health")

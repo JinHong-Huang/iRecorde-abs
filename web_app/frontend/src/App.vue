@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import DevicePanel from './components/DevicePanel.vue'
 import ElectrodeLayoutView from './components/ElectrodeLayoutView.vue'
 import ImpedanceView from './components/ImpedanceView.vue'
@@ -42,6 +42,17 @@ const stateClass = computed(() => {
 onMounted(() => {
   store.init()
 })
+
+watch(
+  () => store.status.state,
+  (next) => {
+    if (next === 'SIGNAL') {
+      mainTab.value = 'wave'
+    } else if (next === 'IMPEDANCE') {
+      mainTab.value = 'impedance'
+    }
+  },
+)
 </script>
 
 <template>
@@ -118,7 +129,7 @@ onMounted(() => {
         </div>
 
         <div class="sidebar-body">
-          <DevicePanel v-show="sideTab === 'device'" />
+          <DevicePanel v-show="sideTab === 'device'" @navigate="(tab) => (mainTab = tab)" />
           <TriggerPanel v-show="sideTab === 'trigger'" />
         </div>
 

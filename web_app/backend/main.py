@@ -71,11 +71,27 @@ class ConnectRequest(BaseModel):
     subtype: Optional[str] = None
 
 
+class ChannelFilterOverrideModel(BaseModel):
+    mode: str = "bandpass"
+    low_hz: Optional[float] = None
+    high_hz: Optional[float] = None
+    detrend: bool = True
+    notch_hz: Optional[float] = None
+    order: int = 4
+
+
 class FilterRequest(BaseModel):
     detrend: bool = True
     notch_hz: Optional[float] = None
+    mode: Optional[str] = None
+    low_hz: Optional[float] = None
+    high_hz: Optional[float] = None
+    order: int = 4
     highpass_hz: Optional[float] = None
     lowpass_hz: Optional[float] = None
+    channel_overrides: dict[str, ChannelFilterOverrideModel] = Field(
+        default_factory=dict
+    )
 
 
 class BdfStartRequest(BaseModel):
@@ -139,14 +155,12 @@ trigger_ctrl = TriggerController()
 def sync_session_filter_from_settings() -> None:
     loaded = settings_store.load()
     filt = loaded.get("waveform", {}).get("filter", {})
-    session.update_filter(
-        FilterConfig(
-            detrend=bool(filt.get("detrend", True)),
-            notch_hz=filt.get("notch_hz", 50.0),
-            highpass_hz=filt.get("highpass_hz", 1.0),
-            lowpass_hz=filt.get("lowpass_hz", 45.0),
-        )
-    )
+    cfg = FilterConfig.from_dict(filt if isinstance(filt, dict) else {})
+    try:
+        cfg.validate(session._fs)
+        session.update_filter(cfg)
+    except ValueError:
+        session.update_filter(FilterConfig())
 
 
 sync_session_filter_from_settings()
@@ -268,13 +282,11 @@ def session_impedance_stop() -> dict[str, Any]:
 
 @app.post("/api/session/filter")
 def session_filter(req: FilterRequest) -> dict[str, Any]:
-    cfg = FilterConfig(
-        detrend=req.detrend,
-        notch_hz=req.notch_hz,
-        highpass_hz=req.highpass_hz,
-        lowpass_hz=req.lowpass_hz,
-    )
-    return session.update_filter(cfg)
+    try:
+        cfg = FilterConfig.from_dict(req.model_dump())
+        return session.update_filter(cfg)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.get("/api/settings")

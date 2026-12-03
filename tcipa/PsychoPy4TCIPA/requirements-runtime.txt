@@ -1,0 +1,2 @@
+# PsychoPy experiment runtime; install into a dedicated 64-bit Python 3.11 environment.
+psychopy==2026.2.2

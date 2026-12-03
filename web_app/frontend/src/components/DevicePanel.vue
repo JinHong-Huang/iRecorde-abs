@@ -4,6 +4,10 @@ import { useSessionStore } from '../stores/session'
 
 const store = useSessionStore()
 
+const emit = defineEmits<{
+  (e: 'navigate', tab: 'wave' | 'layout' | 'impedance'): void
+}>()
+
 const selectedKey = ref(store.settings.device.device_key)
 const selectedSubtype = ref(store.settings.device.subtype)
 const selectedFs = ref(store.settings.device.fs)
@@ -111,6 +115,16 @@ async function handleConnect() {
   } catch {
     // Error logged in store
   }
+}
+
+async function handleStartAcquisition() {
+  emit('navigate', 'wave')
+  await store.startAcquisition()
+}
+
+async function handleStartImpedance() {
+  emit('navigate', 'impedance')
+  await store.startImpedance()
 }
 </script>
 
@@ -234,7 +248,7 @@ async function handleConnect() {
           v-if="!store.isSignal"
           class="btn btn-success"
           :disabled="store.busy"
-          @click="store.startAcquisition()"
+          @click="handleStartAcquisition"
         >
           开始信号采集
         </button>
@@ -252,7 +266,7 @@ async function handleConnect() {
             v-if="!store.isImpedance"
             class="btn"
             :disabled="store.busy"
-            @click="store.startImpedance()"
+            @click="handleStartImpedance"
           >
             开始阻抗检测
           </button>

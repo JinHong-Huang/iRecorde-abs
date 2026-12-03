@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
-import type { BinaryWaveFrame } from '../api/client'
+import type { BinaryWaveFrame, ChannelFilterRule, FilterConfig, FilterMode } from '../api/client'
 import { useSessionStore } from '../stores/session'
 
 const store = useSessionStore()
@@ -15,14 +15,66 @@ const pageIndex = ref(0)
 const paused = ref(false)
 const renderFps = ref(0)
 const showChannelPicker = ref(false)
+const showFilterPanel = ref(false)
+const selectedFilterHwIndex = ref<number | null>(null)
+const filterError = ref<string | null>(null)
+const presetChoice = ref('')
 const hiddenIndices = ref<number[]>([])
 
-const filterForm = reactive({
+interface FilterPreset {
+  id: string
+  label: string
+  mode: FilterMode
+  low_hz: number | null
+  high_hz: number | null
+}
+
+const FILTER_PRESETS: FilterPreset[] = [
+  { id: 'eeg_wide', label: '1–46 Hz 宽带 (只显示)', mode: 'bandpass', low_hz: 1, high_hz: 46 },
+  { id: 'delta', label: '0.5–4 Hz Delta (只显示)', mode: 'bandpass', low_hz: 0.5, high_hz: 4 },
+  { id: 'theta', label: '4–8 Hz Theta (只显示)', mode: 'bandpass', low_hz: 4, high_hz: 8 },
+  { id: 'alpha', label: '8–13 Hz Alpha (只显示)', mode: 'bandpass', low_hz: 8, high_hz: 13 },
+  { id: 'beta', label: '13–30 Hz Beta (只显示)', mode: 'bandpass', low_hz: 13, high_hz: 30 },
+  { id: 'gamma', label: '30–46 Hz Gamma (只显示)', mode: 'bandpass', low_hz: 30, high_hz: 46 },
+  { id: 'stop_1_46', label: '1–46 Hz (过滤掉)', mode: 'bandstop', low_hz: 1, high_hz: 46 },
+  { id: 'stop_50', label: '48–52 Hz 工频带 (过滤掉)', mode: 'bandstop', low_hz: 48, high_hz: 52 },
+]
+
+const filterForm = reactive<{
+  detrend: boolean
+  notch_hz: number | null
+  mode: FilterMode
+  low_hz: number | null
+  high_hz: number | null
+  order: number
+  channel_overrides: Record<string, ChannelFilterRule>
+}>({
   detrend: store.settings.waveform.filter.detrend,
-  notch_hz: store.settings.waveform.filter.notch_hz as number | null,
-  highpass_hz: store.settings.waveform.filter.highpass_hz as number | null,
-  lowpass_hz: store.settings.waveform.filter.lowpass_hz as number | null,
+  notch_hz: store.settings.waveform.filter.notch_hz,
+  mode: store.settings.waveform.filter.mode,
+  low_hz: store.settings.waveform.filter.low_hz,
+  high_hz: store.settings.waveform.filter.high_hz,
+  order: store.settings.waveform.filter.order ?? 4,
+  channel_overrides: { ...(store.settings.waveform.filter.channel_overrides || {}) },
 })
+
+function cloneOverrides(
+  src: Record<string, ChannelFilterRule> | undefined,
+): Record<string, ChannelFilterRule> {
+  const out: Record<string, ChannelFilterRule> = {}
+  if (!src) return out
+  for (const [k, v] of Object.entries(src)) {
+    out[k] = {
+      mode: v.mode,
+      low_hz: v.low_hz,
+      high_hz: v.high_hz,
+      detrend: v.detrend,
+      notch_hz: v.notch_hz,
+      order: v.order ?? 4,
+    }
+  }
+  return out
+}
 
 watch(
   () => store.settings.waveform,
@@ -32,11 +84,20 @@ watch(
     pageSize.value = wf.page_size
     filterForm.detrend = wf.filter.detrend
     filterForm.notch_hz = wf.filter.notch_hz
-    filterForm.highpass_hz = wf.filter.highpass_hz
-    filterForm.lowpass_hz = wf.filter.lowpass_hz
+    filterForm.mode = wf.filter.mode ?? 'bandpass'
+    filterForm.low_hz = wf.filter.low_hz ?? wf.filter.highpass_hz ?? null
+    filterForm.high_hz = wf.filter.high_hz ?? wf.filter.lowpass_hz ?? null
+    filterForm.order = wf.filter.order ?? 4
+    filterForm.channel_overrides = cloneOverrides(wf.filter.channel_overrides)
   },
   { immediate: true, deep: true },
 )
+
+const overrideCount = computed(() => Object.keys(filterForm.channel_overrides).length)
+const activeNyquistLimit = computed(() => {
+  const fs = store.status.fs
+  return fs > 0 ? fs * 0.48 : null
+})
 
 function saveWaveformPrefs(): void {
   store.patchSettings({
@@ -212,6 +273,41 @@ const LIGHT_PALETTE = [
   '#ea580c',
 ]
 
+const LEFT_PAD = 122
+const RIGHT_PAD = 14
+const TOP_PAD = 12
+const BOTTOM_PAD = 24
+
+function formatHz(val: number | null): string {
+  if (val === null || !Number.isFinite(val)) return '-'
+  return Number.isInteger(val) ? String(val) : val.toFixed(1)
+}
+
+function formatRuleBadge(hwIndex: number): { text: string; isOverride: boolean } {
+  const ov = filterForm.channel_overrides[String(hwIndex)]
+  const rule = ov ?? filterForm
+  const isOverride = Boolean(ov)
+
+  if (rule.mode === 'bandpass') {
+    const l = rule.low_hz
+    const h = rule.high_hz
+    if (l !== null && h !== null) {
+      return { text: `BP ${formatHz(l)}-${formatHz(h)}Hz`, isOverride }
+    }
+    if (l !== null) return { text: `HP ${formatHz(l)}Hz`, isOverride }
+    if (h !== null) return { text: `LP ${formatHz(h)}Hz`, isOverride }
+  } else if (rule.mode === 'bandstop') {
+    return {
+      text: `BS ${formatHz(rule.low_hz)}-${formatHz(rule.high_hz)}Hz`,
+      isOverride,
+    }
+  }
+  return {
+    text: rule.notch_hz ? `RAW+${formatHz(rule.notch_hz)}N` : 'RAW',
+    isOverride,
+  }
+}
+
 let rafId = 0
 let resizeObserver: ResizeObserver | null = null
 let fpsCount = 0
@@ -248,10 +344,10 @@ function drawScope(): void {
   ctx.fillStyle = isLight ? '#ffffff' : '#060a12'
   ctx.fillRect(0, 0, width, height)
 
-  const leftPad = 94
-  const rightPad = 14
-  const topPad = 12
-  const bottomPad = 24
+  const leftPad = LEFT_PAD
+  const rightPad = RIGHT_PAD
+  const topPad = TOP_PAD
+  const bottomPad = BOTTOM_PAD
   const plotW = Math.max(10, width - leftPad - rightPad)
   const plotH = Math.max(10, height - topPad - bottomPad)
 
@@ -406,16 +502,35 @@ function drawScope(): void {
 
   ctx.restore() // remove clip
 
-  // Channel labels on left gutter
+  // Channel labels & filter tags on left gutter
   ctx.textBaseline = 'middle'
   ctx.textAlign = 'right'
-  ctx.font = '11px ui-monospace, SFMono-Regular, monospace'
   for (let idx = 0; idx < count; idx++) {
     const chItem = channels[startCh + idx]
     if (!chItem) continue
     const centerY = topPad + (idx + 0.5) * laneH
+    const badge = formatRuleBadge(chItem.hwIndex)
+    const compactLane = laneH < 28
+
+    ctx.font = '11px ui-monospace, SFMono-Regular, monospace'
     ctx.fillStyle = palette[chItem.hwIndex % palette.length]
-    ctx.fillText(`#${chItem.hwIndex + 1} ${chItem.label}`, leftPad - 8, centerY)
+    ctx.fillText(
+      `#${chItem.hwIndex + 1} ${chItem.label}`,
+      leftPad - 8,
+      compactLane ? centerY : centerY - 7,
+    )
+
+    if (!compactLane) {
+      ctx.font = '10px ui-monospace, SFMono-Regular, monospace'
+      ctx.fillStyle = badge.isOverride
+        ? isLight
+          ? '#d97706'
+          : '#fbbf24'
+        : isLight
+          ? '#64748b'
+          : '#64748b'
+      ctx.fillText(badge.isOverride ? `• ${badge.text}` : badge.text, leftPad - 8, centerY + 7)
+    }
   }
 
   // Border around plot
@@ -424,6 +539,29 @@ function drawScope(): void {
   ctx.strokeRect(leftPad, topPad, plotW, plotH)
 
   ctx.restore()
+}
+
+function handleCanvasClick(evt: MouseEvent): void {
+  const canvas = canvasRef.value
+  if (!canvas) return
+  const rect = canvas.getBoundingClientRect()
+  const x = evt.clientX - rect.left
+  const y = evt.clientY - rect.top
+  if (x > LEFT_PAD) return
+
+  const channels = visibleChannels.value
+  const startCh = visibleStart.value
+  const endCh = visibleEnd.value
+  const count = Math.max(1, endCh - startCh)
+  const plotH = Math.max(10, rect.height - TOP_PAD - BOTTOM_PAD)
+  if (y < TOP_PAD || y > TOP_PAD + plotH) return
+
+  const laneIdx = Math.floor(((y - TOP_PAD) / plotH) * count)
+  const chItem = channels[startCh + laneIdx]
+  if (!chItem) return
+
+  selectedFilterHwIndex.value = chItem.hwIndex
+  showFilterPanel.value = true
 }
 
 function resizeCanvas(): void {
@@ -436,15 +574,162 @@ function resizeCanvas(): void {
   canvas.height = Math.max(1, Math.floor(rect.height * dpr))
 }
 
+function normalizeNullableFreq(val: number | string | null): number | null {
+  if (val === null || val === '' || val === undefined) return null
+  const num = Number(val)
+  return Number.isFinite(num) ? num : null
+}
+
+function validateRule(rule: ChannelFilterRule, label: string): string | null {
+  const nyq = activeNyquistLimit.value
+  if (rule.mode === 'bandstop') {
+    if (rule.low_hz === null || rule.high_hz === null) {
+      return `${label}：带阻模式必须同时填写下限和上限频率`
+    }
+    if (rule.low_hz < 0.05 || rule.high_hz <= rule.low_hz) {
+      return `${label}：频率范围须满足 0.05 <= 下限 < 上限`
+    }
+  } else if (rule.mode === 'bandpass') {
+    if (rule.low_hz !== null && rule.low_hz < 0.05) {
+      return `${label}：下限频率须 >= 0.05 Hz`
+    }
+    if (rule.high_hz !== null && rule.high_hz < 0.5) {
+      return `${label}：上限频率须 >= 0.5 Hz`
+    }
+    if (rule.low_hz !== null && rule.high_hz !== null && rule.low_hz >= rule.high_hz) {
+      return `${label}：下限频率必须小于上限频率`
+    }
+  }
+  if (rule.mode !== 'off' && nyq !== null) {
+    if ((rule.low_hz !== null && rule.low_hz >= nyq) || (rule.high_hz !== null && rule.high_hz >= nyq)) {
+      return `${label}：频率须小于奈奎斯特安全上限 (${nyq.toFixed(1)} Hz)`
+    }
+  }
+  return null
+}
+
 async function applyFilter(): Promise<void> {
-  const payload = {
+  filterForm.low_hz = normalizeNullableFreq(filterForm.low_hz)
+  filterForm.high_hz = normalizeNullableFreq(filterForm.high_hz)
+
+  const globalRule: ChannelFilterRule = {
+    mode: filterForm.mode,
+    low_hz: filterForm.low_hz,
+    high_hz: filterForm.high_hz,
     detrend: filterForm.detrend,
     notch_hz: filterForm.notch_hz,
-    highpass_hz: filterForm.highpass_hz,
-    lowpass_hz: filterForm.lowpass_hz,
+    order: filterForm.order,
+  }
+  const err = validateRule(globalRule, '全局滤波')
+  if (err) {
+    filterError.value = err
+    return
+  }
+
+  const sanitizedOverrides: Record<string, ChannelFilterRule> = {}
+  for (const [k, rawOv] of Object.entries(filterForm.channel_overrides)) {
+    const ov: ChannelFilterRule = {
+      mode: rawOv.mode,
+      low_hz: normalizeNullableFreq(rawOv.low_hz),
+      high_hz: normalizeNullableFreq(rawOv.high_hz),
+      detrend: Boolean(rawOv.detrend),
+      notch_hz: rawOv.notch_hz,
+      order: rawOv.order ?? 4,
+    }
+    const ovErr = validateRule(ov, `通道 #${Number(k) + 1}`)
+    if (ovErr) {
+      filterError.value = ovErr
+      return
+    }
+    sanitizedOverrides[k] = ov
+  }
+
+  filterError.value = null
+  const payload: FilterConfig = {
+    detrend: filterForm.detrend,
+    notch_hz: filterForm.notch_hz,
+    mode: filterForm.mode,
+    low_hz: filterForm.low_hz,
+    high_hz: filterForm.high_hz,
+    order: filterForm.order,
+    highpass_hz: filterForm.mode === 'bandpass' ? filterForm.low_hz : null,
+    lowpass_hz: filterForm.mode === 'bandpass' ? filterForm.high_hz : null,
+    channel_overrides: sanitizedOverrides,
   }
   store.patchSettings({ waveform: { filter: payload } })
   await store.updateFilter(payload)
+}
+
+function handleModeChange(): void {
+  if (filterForm.mode !== 'off') {
+    if (filterForm.low_hz === null) filterForm.low_hz = 1
+    if (filterForm.high_hz === null) filterForm.high_hz = 46
+  }
+  void applyFilter()
+}
+
+function handlePresetSelect(): void {
+  const preset = FILTER_PRESETS.find((p) => p.id === presetChoice.value)
+  presetChoice.value = ''
+  if (!preset) return
+  filterForm.mode = preset.mode
+  filterForm.low_hz = preset.low_hz
+  filterForm.high_hz = preset.high_hz
+  void applyFilter()
+}
+
+function getChannelModeValue(hwIndex: number): 'inherit' | FilterMode {
+  const ov = filterForm.channel_overrides[String(hwIndex)]
+  return ov ? ov.mode : 'inherit'
+}
+
+function setChannelMode(hwIndex: number, nextMode: 'inherit' | FilterMode): void {
+  const key = String(hwIndex)
+  if (nextMode === 'inherit') {
+    if (key in filterForm.channel_overrides) {
+      const next = cloneOverrides(filterForm.channel_overrides)
+      delete next[key]
+      filterForm.channel_overrides = next
+      void applyFilter()
+    }
+    return
+  }
+
+  const existing = filterForm.channel_overrides[key]
+  const low = existing?.low_hz ?? filterForm.low_hz ?? 1
+  const high = existing?.high_hz ?? filterForm.high_hz ?? 46
+  const next = cloneOverrides(filterForm.channel_overrides)
+  next[key] = {
+    mode: nextMode,
+    low_hz: low,
+    high_hz: high,
+    detrend: existing?.detrend ?? filterForm.detrend,
+    notch_hz: existing !== undefined ? existing.notch_hz : filterForm.notch_hz,
+    order: existing?.order ?? filterForm.order,
+  }
+  filterForm.channel_overrides = next
+  void applyFilter()
+}
+
+function resetChannelOverride(hwIndex: number): void {
+  setChannelMode(hwIndex, 'inherit')
+}
+
+function clearAllOverrides(): void {
+  if (overrideCount.value === 0) return
+  filterForm.channel_overrides = {}
+  selectedFilterHwIndex.value = null
+  void applyFilter()
+}
+
+function describeGlobalRule(): string {
+  if (filterForm.mode === 'bandpass') {
+    return `只显示 ${formatHz(filterForm.low_hz)}–${formatHz(filterForm.high_hz)} Hz`
+  }
+  if (filterForm.mode === 'bandstop') {
+    return `过滤 ${formatHz(filterForm.low_hz)}–${formatHz(filterForm.high_hz)} Hz`
+  }
+  return '关闭（原始）'
 }
 
 let unsubWave: (() => void) | null = null
@@ -530,6 +815,62 @@ onUnmounted(() => {
       </div>
 
       <div class="tool-group">
+        <select
+          v-model="filterForm.mode"
+          class="select select-compact"
+          title="全局频段滤波模式"
+          @change="handleModeChange"
+        >
+          <option value="bandpass">只显示范围 (带通)</option>
+          <option value="bandstop">过滤该范围 (带阻)</option>
+          <option value="off">频段滤波: 关</option>
+        </select>
+
+        <div class="freq-range" :class="{ disabled: filterForm.mode === 'off' }">
+          <input
+            v-model.number="filterForm.low_hz"
+            type="number"
+            step="0.5"
+            min="0.05"
+            class="input freq-input mono"
+            placeholder="下限"
+            :disabled="filterForm.mode === 'off'"
+            title="频率下限 (Hz)"
+            @change="applyFilter"
+            @keyup.enter="applyFilter"
+          />
+          <span class="freq-sep">–</span>
+          <input
+            v-model.number="filterForm.high_hz"
+            type="number"
+            step="0.5"
+            min="0.5"
+            class="input freq-input mono"
+            placeholder="上限"
+            :disabled="filterForm.mode === 'off'"
+            title="频率上限 (Hz)"
+            @change="applyFilter"
+            @keyup.enter="applyFilter"
+          />
+          <span class="freq-unit">Hz</span>
+        </div>
+
+        <select
+          v-model="presetChoice"
+          class="select select-compact"
+          title="快捷频段预设"
+          @change="handlePresetSelect"
+        >
+          <option value="">快捷预设…</option>
+          <option
+            v-for="p in FILTER_PRESETS"
+            :key="p.id"
+            :value="p.id"
+          >
+            {{ p.label }}
+          </option>
+        </select>
+
         <label class="chk">
           <input v-model="filterForm.detrend" type="checkbox" @change="applyFilter" />
           去直流
@@ -545,28 +886,14 @@ onUnmounted(() => {
           <option :value="60">陷波: 60Hz</option>
         </select>
 
-        <select
-          v-model="filterForm.highpass_hz"
-          class="select select-compact"
-          @change="applyFilter"
+        <button
+          class="btn btn-sm"
+          :class="{ 'btn-primary': showFilterPanel || overrideCount > 0 }"
+          title="点击为各个通道设置独立滤波范围"
+          @click="showFilterPanel = !showFilterPanel"
         >
-          <option :value="null">高通: 关</option>
-          <option :value="0.5">高通: 0.5Hz</option>
-          <option :value="1">高通: 1Hz</option>
-          <option :value="2">高通: 2Hz</option>
-        </select>
-
-        <select
-          v-model="filterForm.lowpass_hz"
-          class="select select-compact"
-          @change="applyFilter"
-        >
-          <option :value="null">低通: 关</option>
-          <option :value="30">低通: 30Hz</option>
-          <option :value="45">低通: 45Hz</option>
-          <option :value="70">低通: 70Hz</option>
-          <option :value="100">低通: 100Hz</option>
-        </select>
+          通道滤波{{ overrideCount > 0 ? ` (${overrideCount})` : '' }}
+        </button>
 
         <button class="btn btn-sm" @click="paused = !paused">
           {{ paused ? '继续刷新' : '暂停冻结' }}
@@ -582,6 +909,126 @@ onUnmounted(() => {
         </button>
 
         <span class="fps-badge mono">{{ renderFps }} FPS</span>
+      </div>
+    </div>
+
+    <div v-if="filterError" class="filter-error-bar">
+      {{ filterError }}
+    </div>
+
+    <div v-if="showFilterPanel" class="channel-filter-panel">
+      <div class="panel-header">
+        <div class="panel-title-wrap">
+          <span class="panel-title">每通道独立滤波</span>
+          <span class="panel-hint">
+            提示：仅影响实时波形浏览（点击波形左侧通道标签也可快速定位），BDF 录制始终保存原始数据。
+          </span>
+        </div>
+        <div class="panel-actions">
+          <button
+            class="btn btn-sm"
+            :disabled="overrideCount === 0"
+            @click="clearAllOverrides"
+          >
+            全部重置为全局
+          </button>
+          <button class="btn btn-sm" @click="showFilterPanel = false">关闭</button>
+        </div>
+      </div>
+
+      <div v-if="enabledSlots.length === 0" class="panel-empty">
+        连接设备并启用通道后，即可针对每个通道独立设置滤波频率范围。
+      </div>
+
+      <div v-else class="channel-filter-list">
+        <div
+          v-for="slot in enabledSlots"
+          :key="slot.hw_index"
+          class="ch-filter-row"
+          :class="{
+            active: selectedFilterHwIndex === slot.hw_index,
+            customized: Boolean(filterForm.channel_overrides[String(slot.hw_index)]),
+          }"
+          @click="selectedFilterHwIndex = slot.hw_index"
+        >
+          <span class="ch-badge mono">#{{ slot.hw_index + 1 }} {{ slot.label }}</span>
+
+          <select
+            :value="getChannelModeValue(slot.hw_index)"
+            class="select select-compact"
+            @change="
+              setChannelMode(
+                slot.hw_index,
+                ($event.target as HTMLSelectElement).value as 'inherit' | FilterMode,
+              )
+            "
+          >
+            <option value="inherit">跟随全局</option>
+            <option value="bandpass">只显示范围 (带通)</option>
+            <option value="bandstop">过滤该范围 (带阻)</option>
+            <option value="off">关闭 (直通 Raw)</option>
+          </select>
+
+          <template v-if="filterForm.channel_overrides[String(slot.hw_index)]">
+            <div
+              v-if="filterForm.channel_overrides[String(slot.hw_index)].mode !== 'off'"
+              class="freq-range"
+            >
+              <input
+                v-model.number="filterForm.channel_overrides[String(slot.hw_index)].low_hz"
+                type="number"
+                step="0.5"
+                min="0.05"
+                class="input freq-input mono"
+                @change="applyFilter"
+                @keyup.enter="applyFilter"
+              />
+              <span class="freq-sep">–</span>
+              <input
+                v-model.number="filterForm.channel_overrides[String(slot.hw_index)].high_hz"
+                type="number"
+                step="0.5"
+                min="0.5"
+                class="input freq-input mono"
+                @change="applyFilter"
+                @keyup.enter="applyFilter"
+              />
+              <span class="freq-unit">Hz</span>
+            </div>
+
+            <label class="chk">
+              <input
+                v-model="filterForm.channel_overrides[String(slot.hw_index)].detrend"
+                type="checkbox"
+                @change="applyFilter"
+              />
+              去直流
+            </label>
+
+            <select
+              v-model="filterForm.channel_overrides[String(slot.hw_index)].notch_hz"
+              class="select select-compact"
+              @change="applyFilter"
+            >
+              <option :value="null">陷波: 关</option>
+              <option :value="50">50Hz 陷波</option>
+              <option :value="60">60Hz 陷波</option>
+            </select>
+
+            <button
+              class="btn btn-sm"
+              @click.stop="resetChannelOverride(slot.hw_index)"
+            >
+              重置
+            </button>
+          </template>
+
+          <span v-else class="inherit-summary mono">
+            {{ describeGlobalRule() }}
+            <template v-if="filterForm.notch_hz"> · {{ filterForm.notch_hz }}Hz陷波</template>
+            <template v-if="filterForm.detrend"> · 去直流</template>
+          </span>
+        </div>
       </div>
     </div>
 
@@ -602,7 +1049,7 @@ onUnmounted(() => {
     </div>
 
     <div ref="containerRef" class="canvas-wrap">
-      <canvas ref="canvasRef" class="scope-canvas" />
+      <canvas ref="canvasRef" class="scope-canvas" @click="handleCanvasClick" />
     </div>
   </div>
 </template>
@@ -644,6 +1091,28 @@ onUnmounted(() => {
   font-size: 12px;
 }
 
+.freq-range {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.freq-range.disabled {
+  opacity: 0.5;
+}
+
+.freq-input {
+  width: 62px;
+  padding: 3px 6px;
+  font-size: 12px;
+}
+
+.freq-sep,
+.freq-unit {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
 .pager {
   display: inline-flex;
   align-items: center;
@@ -665,6 +1134,101 @@ onUnmounted(() => {
   border: 1px solid var(--border);
   color: var(--text-secondary);
   font-size: 11px;
+}
+
+.filter-error-bar {
+  padding: 6px 12px;
+  font-size: 12px;
+  background: var(--notice-err-bg);
+  color: var(--notice-err-text);
+  border-bottom: 1px solid var(--border);
+}
+
+.channel-filter-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  background: var(--bg-elevated);
+  border-bottom: 1px solid var(--border);
+}
+
+.panel-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.panel-title-wrap {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.panel-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.panel-hint {
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.panel-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.panel-empty {
+  font-size: 12px;
+  color: var(--text-secondary);
+  padding: 4px 0;
+}
+
+.channel-filter-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 220px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.ch-filter-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+}
+
+.ch-filter-row.customized {
+  border-color: var(--warning);
+}
+
+.ch-filter-row.active {
+  box-shadow: 0 0 0 1px var(--accent);
+  border-color: var(--accent);
+}
+
+.ch-badge {
+  min-width: 96px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.inherit-summary {
+  font-size: 11px;
+  color: var(--text-secondary);
 }
 
 .canvas-wrap {

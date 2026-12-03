@@ -16,8 +16,13 @@ DEFAULT_SETTINGS: dict[str, Any] = {
         "filter": {
             "detrend": True,
             "notch_hz": 50.0,
+            "mode": "bandpass",
+            "low_hz": 1.0,
+            "high_hz": 46.0,
+            "order": 4,
             "highpass_hz": 1.0,
-            "lowpass_hz": 45.0,
+            "lowpass_hz": 46.0,
+            "channel_overrides": {},
         },
     },
     "device": {
@@ -42,12 +47,16 @@ DEFAULT_SETTINGS: dict[str, Any] = {
 }
 
 
+_ATOMIC_DICT_KEYS = {"channel_overrides"}
+
+
 def deep_merge(base: dict[str, Any], patch: dict[str, Any]) -> dict[str, Any]:
     """Recursively merge patch into a deep copy of base."""
     result = copy.deepcopy(base)
     for key, val in patch.items():
         if (
-            key in result
+            key not in _ATOMIC_DICT_KEYS
+            and key in result
             and isinstance(result[key], dict)
             and isinstance(val, dict)
         ):
@@ -78,6 +87,17 @@ class SettingsStore:
         try:
             raw = json.loads(self._file.read_text(encoding="utf-8"))
             if isinstance(raw, dict):
+                wf = raw.get("waveform")
+                if isinstance(wf, dict) and isinstance(wf.get("filter"), dict):
+                    filt = wf["filter"]
+                    if "mode" not in filt:
+                        hp = filt.get("highpass_hz")
+                        lp = filt.get("lowpass_hz")
+                        filt["low_hz"] = hp
+                        filt["high_hz"] = lp
+                        filt["mode"] = (
+                            "bandpass" if (hp is not None or lp is not None) else "off"
+                        )
                 return deep_merge(DEFAULT_SETTINGS, raw)
         except Exception:
             pass

@@ -190,7 +190,12 @@ class AcquisitionSession:
             n_ch = len(self._channels)
             self._decim_factor = compute_decimation_factor(self._fs, n_ch)
             self._display_fs = self._fs / float(self._decim_factor)
-            self._stream_filter.configure(self._filter_config, self._fs, n_ch)
+            self._stream_filter.configure(
+                self._filter_config,
+                self._fs,
+                n_ch,
+                channel_ids=self._active_hw_indices(),
+            )
 
         status = self.status()
         self._broadcast({"type": "status", "status": status})
@@ -240,7 +245,12 @@ class AcquisitionSession:
             n_ch = len(self._channels)
             self._decim_factor = compute_decimation_factor(self._fs, n_ch)
             self._display_fs = self._fs / float(self._decim_factor)
-            self._stream_filter.configure(self._filter_config, self._fs, n_ch)
+            self._stream_filter.configure(
+                self._filter_config,
+                self._fs,
+                n_ch,
+                channel_ids=self._active_hw_indices(),
+            )
             self._last_error = None
             self._actual_fs = 0.0
 
@@ -311,8 +321,18 @@ class AcquisitionSession:
         self._broadcast({"type": "status", "status": status})
         return status
 
+    def _active_hw_indices(self) -> list[int]:
+        if self._channel_layout:
+            return [
+                int(slot["hw_index"])
+                for slot in self._channel_layout
+                if slot.get("enabled", True)
+            ]
+        return list(range(len(self._channels)))
+
     def update_filter(self, config: FilterConfig) -> dict[str, Any]:
         with self._lock:
+            config.validate(self._fs)
             self._filter_config = config
             self._stream_filter.update_config(config)
         status = self.status()
@@ -339,7 +359,12 @@ class AcquisitionSession:
             n_ch = len(self._channels)
             self._decim_factor = compute_decimation_factor(self._fs, n_ch)
             self._display_fs = self._fs / float(self._decim_factor)
-            self._stream_filter.configure(self._filter_config, self._fs, n_ch)
+            self._stream_filter.configure(
+                self._filter_config,
+                self._fs,
+                n_ch,
+                channel_ids=self._active_hw_indices(),
+            )
 
         status = self.status()
         self._broadcast({"type": "status", "status": status})

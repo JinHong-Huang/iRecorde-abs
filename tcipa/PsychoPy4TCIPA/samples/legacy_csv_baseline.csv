@@ -1,0 +1,5 @@
+环境信息：后台获取中
+姓名：示例,编号：SAMPLE,年龄：0,性别：未填写,视力：未填写,是否感染新冠：未填写
+测试设定时间(秒),900,图元类型,cauc,图元数量,8 + 2
+界面生成完成时刻,,,,
+order,IdealDecision,RealDecision,correctness,time,FigNum

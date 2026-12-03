@@ -177,3 +177,12 @@ web_app/settings.json
 web_app/.venv/
 dist_out/
 build_out/
+
+# TCIPA Web
+!tcipa/tcipa_web/packaging/*.spec
+tcipa/tcipa_web/frontend/node_modules/
+tcipa/tcipa_web/backend/static/
+tcipa/tcipa_web/data/
+tcipa/tcipa_web/config.ini
+tcipa/tcipa_web/.venv/
+tcipa/PsychoPy4TCIPA/.venv-psychopy/

@@ -1,0 +1,7 @@
+# Offline analysis only; intentionally excluded from the experiment launch path.
+pandas==3.0.5
+matplotlib==3.11.1
+numpy==2.3.5
+scipy==1.16.3
+PyWavelets>=1.4
+openpyxl>=3.1

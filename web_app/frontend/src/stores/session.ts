@@ -4,10 +4,12 @@ import {
   api,
   StreamClient,
   type BinaryWaveFrame,
+  type ChannelFilterRule,
   type ChannelSlot,
   type DeepPartial,
   type DeviceCatalog,
   type FilterConfig,
+  type FilterMode,
   type HealthInfo,
   type MontagePreset,
   type ScanItem,
@@ -16,18 +18,25 @@ import {
   type UserSettings,
 } from '../api/client'
 
+const DEFAULT_FILTER: FilterConfig = {
+  detrend: true,
+  notch_hz: 50,
+  mode: 'bandpass',
+  low_hz: 1,
+  high_hz: 46,
+  order: 4,
+  highpass_hz: 1,
+  lowpass_hz: 46,
+  channel_overrides: {},
+}
+
 const DEFAULT_UI_SETTINGS: UserSettings = {
   theme: 'dark',
   waveform: {
     window_sec: 5,
     scale_uv: 100,
     page_size: 16,
-    filter: {
-      detrend: true,
-      notch_hz: 50,
-      highpass_hz: 1,
-      lowpass_hz: 45,
-    },
+    filter: { ...DEFAULT_FILTER, channel_overrides: {} },
   },
   device: {
     device_key: 'mock',
@@ -50,11 +59,52 @@ const DEFAULT_UI_SETTINGS: UserSettings = {
   },
 }
 
+function normalizeFilterConfig(raw: Record<string, any> | undefined): FilterConfig {
+  if (!raw || typeof raw !== 'object') {
+    return { ...DEFAULT_FILTER, channel_overrides: {} }
+  }
+  const low =
+    raw.low_hz !== undefined
+      ? raw.low_hz
+      : raw.highpass_hz !== undefined
+        ? raw.highpass_hz
+        : DEFAULT_FILTER.low_hz
+  const high =
+    raw.high_hz !== undefined
+      ? raw.high_hz
+      : raw.lowpass_hz !== undefined
+        ? raw.lowpass_hz
+        : DEFAULT_FILTER.high_hz
+  const mode: FilterMode =
+    raw.mode === 'off' || raw.mode === 'bandpass' || raw.mode === 'bandstop'
+      ? raw.mode
+      : low !== null || high !== null
+        ? 'bandpass'
+        : 'off'
+  const rawOverrides =
+    raw.channel_overrides && typeof raw.channel_overrides === 'object'
+      ? (raw.channel_overrides as Record<string, ChannelFilterRule>)
+      : {}
+  return {
+    detrend: raw.detrend !== undefined ? Boolean(raw.detrend) : DEFAULT_FILTER.detrend,
+    notch_hz: raw.notch_hz !== undefined ? raw.notch_hz : DEFAULT_FILTER.notch_hz,
+    mode,
+    low_hz: low,
+    high_hz: high,
+    order: typeof raw.order === 'number' ? raw.order : 4,
+    highpass_hz: mode === 'bandpass' ? low : null,
+    lowpass_hz: mode === 'bandpass' ? high : null,
+    channel_overrides: { ...rawOverrides },
+  }
+}
+
 function deepMergeObjects<T extends Record<string, any>>(base: T, patch: Record<string, any>): T {
   const out: Record<string, any> = { ...base }
   for (const key of Object.keys(patch)) {
     const val = patch[key]
-    if (
+    if (key === 'channel_overrides' && val !== undefined && val !== null) {
+      out[key] = { ...val }
+    } else if (
       val !== undefined &&
       val !== null &&
       typeof val === 'object' &&
@@ -77,7 +127,11 @@ function loadCachedSettings(): UserSettings {
     if (raw) {
       const parsed = JSON.parse(raw) as Record<string, unknown>
       if (parsed && typeof parsed === 'object') {
-        return deepMergeObjects(DEFAULT_UI_SETTINGS, parsed)
+        const merged = deepMergeObjects(DEFAULT_UI_SETTINGS, parsed)
+        merged.waveform.filter = normalizeFilterConfig(
+          (parsed.waveform as Record<string, any> | undefined)?.filter,
+        )
+        return merged
       }
     }
   } catch {
@@ -118,7 +172,7 @@ export const useSessionStore = defineStore('session', () => {
     default_channel_layout: [],
     active_preset_id: null,
     capabilities: null,
-    filter: { detrend: true, notch_hz: null, highpass_hz: null, lowpass_hz: null },
+    filter: { ...DEFAULT_FILTER, channel_overrides: {} },
     bdf: { active: false, path: null, elapsed_sec: 0 },
     lsl_active: false,
     battery: null,

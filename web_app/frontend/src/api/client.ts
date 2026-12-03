@@ -21,11 +21,27 @@ export interface DeviceCatalog {
   devices: DeviceCapability[]
 }
 
+export type FilterMode = 'off' | 'bandpass' | 'bandstop'
+
+export interface ChannelFilterRule {
+  mode: FilterMode
+  low_hz: number | null
+  high_hz: number | null
+  detrend: boolean
+  notch_hz: number | null
+  order?: number
+}
+
 export interface FilterConfig {
   detrend: boolean
   notch_hz: number | null
-  highpass_hz: number | null
-  lowpass_hz: number | null
+  mode: FilterMode
+  low_hz: number | null
+  high_hz: number | null
+  order: number
+  highpass_hz?: number | null
+  lowpass_hz?: number | null
+  channel_overrides: Record<string, ChannelFilterRule>
 }
 
 export interface UserSettings {
