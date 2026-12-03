@@ -2,12 +2,13 @@
 from __future__ import annotations
 
 import ctypes.util
+import importlib.util
 import os
 import platform
 import sys
 from pathlib import Path
 
-from PyInstaller.utils.hooks import collect_all
+from PyInstaller.utils.hooks import collect_all, collect_dynamic_libs
 
 REPO_ROOT = Path(SPECPATH).resolve().parent.parent
 SRC_DIR = REPO_ROOT / "src"
@@ -96,6 +97,13 @@ hiddenimports = [
     "web_app.backend.adapters.triggerbox",
     "eConEXG.iRecorder.physical_interface.com",
     "eConEXG.iRecorder.physical_interface.device_socket",
+    "eConEXG.utils.bdfWrapper",
+    "pyedflib",
+    "pyedflib.edfwriter",
+    "pyedflib.edfreader",
+    "pyedflib.highlevel",
+    "pyedflib._extensions",
+    "pyedflib._extensions._pyedflib",
 ]
 
 if CURR_OS == "Windows":
@@ -120,18 +128,31 @@ if CURR_OS == "Darwin":
     _collect_pkgs.extend(["objc", "Foundation"])
 
 for pkg in _collect_pkgs:
-    try:
-        pkg_datas, pkg_binaries, pkg_hidden = collect_all(pkg)
-        if pkg == "eConEXG":
-            datas += [d for d in pkg_datas if _is_allowed_binary(d[0])]
-            binaries += [b for b in pkg_binaries if _is_allowed_binary(b[0])]
-            hiddenimports += [m for m in pkg_hidden if _is_allowed_submodule(m)]
-        else:
-            datas += pkg_datas
-            binaries += pkg_binaries
-            hiddenimports += pkg_hidden
-    except Exception:
-        pass
+    if importlib.util.find_spec(pkg) is None:
+        if pkg == "pylsl":
+            continue
+        raise RuntimeError(f"Required package {pkg!r} is missing from packaging environment.")
+    pkg_datas, pkg_binaries, pkg_hidden = collect_all(pkg)
+    if pkg == "eConEXG":
+        datas += [d for d in pkg_datas if _is_allowed_binary(d[0])]
+        binaries += [b for b in pkg_binaries if _is_allowed_binary(b[0])]
+        hiddenimports += [m for m in pkg_hidden if _is_allowed_submodule(m)]
+    else:
+        datas += pkg_datas
+        binaries += pkg_binaries
+        hiddenimports += pkg_hidden
+        if pkg == "pyedflib":
+            ext_bins = collect_dynamic_libs("pyedflib")
+            seen_bins = {Path(b[0]).resolve() for b in binaries}
+            for b_src, b_dst in ext_bins:
+                if Path(b_src).resolve() not in seen_bins:
+                    binaries.append((b_src, b_dst))
+                    seen_bins.add(Path(b_src).resolve())
+            import pyedflib._extensions._pyedflib as _pyedflib_ext
+
+            ext_file = Path(_pyedflib_ext.__file__).resolve()
+            if ext_file not in seen_bins:
+                binaries.append((str(ext_file), "pyedflib/_extensions"))
 
 # Explicitly guarantee iSensysS native libraries for the target OS are bundled
 _isensyss_dir = SRC_DIR / "eConEXG" / "iSensysS"

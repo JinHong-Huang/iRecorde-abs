@@ -239,7 +239,7 @@ class MockAdapter(BaseDeviceAdapter):
             from eConEXG.utils.bdfWrapper import bdfSaverIRecorder
         except ImportError as exc:
             raise RuntimeError(
-                "pyEDFlib is not installed. Install `eConEXG[bdf]` to enable BDF export."
+                f"pyEDFlib is not available ({exc}). Install `eConEXG[bdf]` to enable BDF export."
             ) from exc
         chs_dict = {i: name for i, name in enumerate(self._channels)}
         self._bdf_writer = bdfSaverIRecorder(filepath, chs_dict, self._fs, self._subtype)

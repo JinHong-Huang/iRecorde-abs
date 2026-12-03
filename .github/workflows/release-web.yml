@@ -81,16 +81,21 @@ jobs:
           SMOKE_DIR="$(mktemp -d)"
           ./dist_out/eConEXG-Web/eConEXG-Web --no-browser --port 18999 --recordings-dir "${SMOKE_DIR}" --montages-dir "${SMOKE_DIR}/montages" --settings-file "${SMOKE_DIR}/settings.json" &
           SERVER_PID=$!
+          trap 'kill "${SERVER_PID}" 2>/dev/null || true; rm -rf "${SMOKE_DIR}"' EXIT
           python - <<'PY'
-          import json, time, urllib.request
+          import json, time, urllib.error, urllib.request
 
           def api(path, method="GET", body=None):
               data = json.dumps(body).encode() if body is not None else None
               headers = {"Content-Type": "application/json"} if body is not None else {}
               req = urllib.request.Request(f"http://127.0.0.1:18999{path}", data=data, headers=headers, method=method)
-              with urllib.request.urlopen(req, timeout=5) as r:
-                  assert r.status == 200
-                  return json.loads(r.read().decode())
+              try:
+                  with urllib.request.urlopen(req, timeout=5) as r:
+                      assert r.status == 200
+                      return json.loads(r.read().decode())
+              except urllib.error.HTTPError as exc:
+                  err_body = exc.read().decode("utf-8", errors="replace")
+                  raise RuntimeError(f"HTTP {exc.code} on {method} {path}: {err_body}") from exc
 
           for _ in range(40):
               try:
@@ -166,8 +171,10 @@ jobs:
           python3 -m pip install --upgrade pip
           python3 -m pip install ".[bdf,usb,wifi]" -r web_app/backend/requirements.txt pyinstaller
           python3 -m pip install ".[lsl]" || echo "Warning: optional lsl extra unavailable on arm64; continuing without it."
+          python3 -c "import pyedflib, pyedflib._extensions._pyedflib as ext; from eConEXG.utils.bdfWrapper import bdfSaverIRecorder; print('pyedflib OK:', pyedflib.__version__, ext.__file__)"
 
           python3 -m PyInstaller --noconfirm --clean --distpath dist_out --workpath build_out web_app/packaging/econexg_web.spec
+          find dist_out/eConEXG-Web -iname '*pyedflib*' -ls || true
           cp web_app/packaging/install_udev_rules.sh dist_out/eConEXG-Web/
           cp web_app/packaging/README_RELEASE.md dist_out/eConEXG-Web/
           chmod +x dist_out/eConEXG-Web/eConEXG-Web dist_out/eConEXG-Web/install_udev_rules.sh
@@ -175,16 +182,21 @@ jobs:
           SMOKE_DIR="$(mktemp -d)"
           ./dist_out/eConEXG-Web/eConEXG-Web --no-browser --port 18999 --recordings-dir "${SMOKE_DIR}" --montages-dir "${SMOKE_DIR}/montages" --settings-file "${SMOKE_DIR}/settings.json" &
           SERVER_PID=$!
+          (
           python3 - <<'PY'
-          import json, time, urllib.request
+          import json, time, urllib.error, urllib.request
 
           def api(path, method="GET", body=None):
               data = json.dumps(body).encode() if body is not None else None
               headers = {"Content-Type": "application/json"} if body is not None else {}
               req = urllib.request.Request(f"http://127.0.0.1:18999{path}", data=data, headers=headers, method=method)
-              with urllib.request.urlopen(req, timeout=5) as r:
-                  assert r.status == 200
-                  return json.loads(r.read().decode())
+              try:
+                  with urllib.request.urlopen(req, timeout=5) as r:
+                      assert r.status == 200
+                      return json.loads(r.read().decode())
+              except urllib.error.HTTPError as exc:
+                  err_body = exc.read().decode("utf-8", errors="replace")
+                  raise RuntimeError(f"HTTP {exc.code} on {method} {path}: {err_body}") from exc
 
           for _ in range(60):
               try:
@@ -208,6 +220,7 @@ jobs:
           api("/api/session/disconnect", "POST")
           api("/api/system/shutdown", "POST")
           PY
+          ) || { kill "${SERVER_PID}" 2>/dev/null || true; rm -rf "${SMOKE_DIR}"; exit 1; }
           wait $SERVER_PID
           rm -rf "${SMOKE_DIR}"
           DOCKER_EOF
@@ -343,16 +356,21 @@ jobs:
           SMOKE_DIR="$(mktemp -d)"
           ./dist_out/eConEXG-Web.app/Contents/MacOS/eConEXG-Web --no-browser --port 18999 --recordings-dir "${SMOKE_DIR}" --montages-dir "${SMOKE_DIR}/montages" --settings-file "${SMOKE_DIR}/settings.json" &
           SERVER_PID=$!
+          trap 'kill "${SERVER_PID}" 2>/dev/null || true; rm -rf "${SMOKE_DIR}"' EXIT
           python - <<'PY'
-          import json, time, urllib.request
+          import json, time, urllib.error, urllib.request
 
           def api(path, method="GET", body=None):
               data = json.dumps(body).encode() if body is not None else None
               headers = {"Content-Type": "application/json"} if body is not None else {}
               req = urllib.request.Request(f"http://127.0.0.1:18999{path}", data=data, headers=headers, method=method)
-              with urllib.request.urlopen(req, timeout=5) as r:
-                  assert r.status == 200
-                  return json.loads(r.read().decode())
+              try:
+                  with urllib.request.urlopen(req, timeout=5) as r:
+                      assert r.status == 200
+                      return json.loads(r.read().decode())
+              except urllib.error.HTTPError as exc:
+                  err_body = exc.read().decode("utf-8", errors="replace")
+                  raise RuntimeError(f"HTTP {exc.code} on {method} {path}: {err_body}") from exc
 
           for _ in range(40):
               try:

@@ -73,15 +73,19 @@ jobs:
           ./dist_out/TCIPA-Web/TCIPA-Web --no-browser --port 18998 --data-dir "${SMOKE_DIR}/data" --config-file "${SMOKE_DIR}/config.ini" &
           SERVER_PID=$!
           python - <<'PY'
-          import json, os, pathlib, re, time, urllib.request
+          import json, os, pathlib, re, time, urllib.error, urllib.request
 
           def api(path, method="GET", body=None):
               data = json.dumps(body, ensure_ascii=False).encode("utf-8") if body is not None else None
               headers = {"Content-Type": "application/json; charset=utf-8"} if body is not None else {}
               req = urllib.request.Request(f"http://127.0.0.1:18998{path}", data=data, headers=headers, method=method)
-              with urllib.request.urlopen(req, timeout=5) as r:
-                  assert r.status == 200
-                  return json.loads(r.read().decode("utf-8"))
+              try:
+                  with urllib.request.urlopen(req, timeout=5) as r:
+                      assert r.status == 200
+                      return json.loads(r.read().decode("utf-8"))
+              except urllib.error.HTTPError as exc:
+                  err_body = exc.read().decode("utf-8", errors="replace")
+                  raise RuntimeError(f"HTTP {exc.code} on {method} {path}: {err_body}") from exc
 
           for _ in range(40):
               try:
@@ -188,15 +192,19 @@ jobs:
           ./dist_out/TCIPA-Web/TCIPA-Web --no-browser --port 18998 --data-dir "${SMOKE_DIR}/data" --config-file "${SMOKE_DIR}/config.ini" &
           SERVER_PID=$!
           python3 - <<'PY'
-          import json, os, pathlib, re, time, urllib.request
+          import json, os, pathlib, re, time, urllib.error, urllib.request
 
           def api(path, method="GET", body=None):
               data = json.dumps(body, ensure_ascii=False).encode("utf-8") if body is not None else None
               headers = {"Content-Type": "application/json; charset=utf-8"} if body is not None else {}
               req = urllib.request.Request(f"http://127.0.0.1:18998{path}", data=data, headers=headers, method=method)
-              with urllib.request.urlopen(req, timeout=5) as r:
-                  assert r.status == 200
-                  return json.loads(r.read().decode("utf-8"))
+              try:
+                  with urllib.request.urlopen(req, timeout=5) as r:
+                      assert r.status == 200
+                      return json.loads(r.read().decode("utf-8"))
+              except urllib.error.HTTPError as exc:
+                  err_body = exc.read().decode("utf-8", errors="replace")
+                  raise RuntimeError(f"HTTP {exc.code} on {method} {path}: {err_body}") from exc
 
           for _ in range(60):
               try:
