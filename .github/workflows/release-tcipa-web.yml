@@ -3,6 +3,7 @@ name: Release TCIPA Web
 on:
   push:
     tags:
+      - "v*"
       - "tcipa-v*"
   workflow_dispatch:
 
@@ -72,6 +73,7 @@ jobs:
           export SMOKE_DIR
           ./dist_out/TCIPA-Web/TCIPA-Web --no-browser --port 18998 --data-dir "${SMOKE_DIR}/data" --config-file "${SMOKE_DIR}/config.ini" &
           SERVER_PID=$!
+          trap 'kill "${SERVER_PID}" 2>/dev/null || true; rm -rf "${SMOKE_DIR}"' EXIT
           python - <<'PY'
           import json, os, pathlib, re, time, urllib.error, urllib.request
 
@@ -177,7 +179,7 @@ jobs:
           export DEBIAN_FRONTEND=noninteractive
           trap 'chown -R "${HOST_UID}:${HOST_GID}" /work/dist_out /work/build_out 2>/dev/null || true' EXIT
           apt-get update
-          apt-get install -y binutils python3 python3-pip python3-dev
+          apt-get install -y binutils gcc python3 python3-pip python3-dev
 
           python3 -m pip install --upgrade pip
           python3 -m pip install -r tcipa/tcipa_web/requirements.txt pyinstaller
@@ -191,6 +193,7 @@ jobs:
           export SMOKE_DIR
           ./dist_out/TCIPA-Web/TCIPA-Web --no-browser --port 18998 --data-dir "${SMOKE_DIR}/data" --config-file "${SMOKE_DIR}/config.ini" &
           SERVER_PID=$!
+          (
           python3 - <<'PY'
           import json, os, pathlib, re, time, urllib.error, urllib.request
 
@@ -252,6 +255,7 @@ jobs:
 
           api("/api/system/shutdown", "POST")
           PY
+          ) || { kill "${SERVER_PID}" 2>/dev/null || true; rm -rf "${SMOKE_DIR}"; exit 1; }
           wait $SERVER_PID
           rm -rf "${SMOKE_DIR}"
           DOCKER_EOF
@@ -378,7 +382,7 @@ jobs:
   release:
     name: Create TCIPA Web GitHub Release
     needs: [build-linux-amd64, build-linux-arm64, build-windows-amd64]
-    if: startsWith(github.ref, 'refs/tags/tcipa-v')
+    if: startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/tags/tcipa-v')
     runs-on: ubuntu-22.04
     steps:
       - name: Download release archives
@@ -390,8 +394,8 @@ jobs:
       - name: Generate SHA256 checksums
         working-directory: artifacts
         run: |
-          sha256sum TCIPA-Web-* > SHA256SUMS.txt
-          cat SHA256SUMS.txt
+          sha256sum TCIPA-Web-* > SHA256SUMS-TCIPA-Web.txt
+          cat SHA256SUMS-TCIPA-Web.txt
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
@@ -401,4 +405,4 @@ jobs:
             artifacts/TCIPA-Web-linux-amd64.tar.gz
             artifacts/TCIPA-Web-linux-arm64.tar.gz
             artifacts/TCIPA-Web-windows-amd64.zip
-            artifacts/SHA256SUMS.txt
+            artifacts/SHA256SUMS-TCIPA-Web.txt
