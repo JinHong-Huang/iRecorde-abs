@@ -53,7 +53,7 @@ const emit = defineEmits<{
 }>()
 
 const svgRef = ref<SVGSVGElement | null>(null)
-type ScalpImpLevel = 'good' | 'warn' | 'bad' | 'open' | 'pending' | 'idle'
+type ScalpImpLevel = 'good' | 'ok' | 'warn' | 'bad' | 'open' | 'pending' | 'idle'
 
 const hovered = ref<{
   name: string
@@ -115,6 +115,7 @@ const impedanceNodes = computed(() => {
       const k = ohm / 1000
       kohmText = k >= 1000 ? `${(k / 1000).toFixed(1)}M` : `${k.toFixed(1)}k`
       if (k < 10) level = 'good'
+      else if (k < 30) level = 'ok'
       else if (k < 50) level = 'warn'
       else level = 'bad'
     } else if (rawStatus === 'pending' || props.impedanceWaiting) {
@@ -255,6 +256,8 @@ function impColor(level: ScalpImpLevel): string {
   switch (level) {
     case 'good':
       return '#16a34a'
+    case 'ok':
+      return '#65a30d'
     case 'warn':
       return '#d97706'
     case 'bad':
@@ -278,7 +281,14 @@ function impHoverDescription(ohm: number | null, level?: ScalpImpLevel): string 
   if (ohm !== null && Number.isFinite(ohm)) {
     const k = ohm / 1000
     const formatted = k >= 1000 ? `${(k / 1000).toFixed(2)} MΩ` : `${k.toFixed(1)} kΩ`
-    const grade = level === 'good' ? '良好' : level === 'warn' ? '一般' : '偏高'
+    const grade =
+      level === 'good'
+        ? '良好 (<10 kΩ)'
+        : level === 'ok'
+          ? '达标 (10–30 kΩ)'
+          : level === 'warn'
+            ? '一般 (30–50 kΩ)'
+            : '偏高 (≥50 kΩ)'
     return `${formatted}（已检测 · ${grade}）`
   }
   if (level === 'open') return '未检测到接触（电极开路/脱落）'
@@ -446,7 +456,7 @@ function impHoverDescription(ohm: number | null, level?: ScalpImpLevel): string 
           class="el-node"
           :class="{
             'node-pending': item.level === 'pending',
-            'node-flash': impedanceFlashing && (item.level === 'good' || item.level === 'warn' || item.level === 'bad'),
+            'node-flash': impedanceFlashing && (item.level === 'good' || item.level === 'ok' || item.level === 'warn' || item.level === 'bad'),
           }"
           :transform="`translate(${item.coord.x}, ${item.coord.y})`"
           @click.stop="handleNodeClick(item.coord.name)"
@@ -462,7 +472,7 @@ function impHoverDescription(ohm: number | null, level?: ScalpImpLevel): string 
           @mouseleave="hovered = null"
         >
           <circle
-            v-if="impedanceFlashing && (item.level === 'good' || item.level === 'warn' || item.level === 'bad')"
+            v-if="impedanceFlashing && (item.level === 'good' || item.level === 'ok' || item.level === 'warn' || item.level === 'bad')"
             :r="nodeRadius + 3.2"
             fill="none"
             :stroke="impColor(item.level)"

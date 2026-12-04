@@ -112,7 +112,7 @@ const isStale = computed(() => {
 
 const isWaitingFirstFrame = computed(() => store.isImpedance && !imp.value.hasFrame)
 
-type ChannelCardLevel = 'good' | 'warn' | 'bad' | 'open' | 'pending' | 'idle'
+type ChannelCardLevel = 'good' | 'ok' | 'warn' | 'bad' | 'open' | 'pending' | 'idle'
 
 const items = computed(() => {
   const vals = imp.value.values
@@ -137,6 +137,9 @@ const items = computed(() => {
       if (kOhm < 10) {
         level = 'good'
         badge = '良好'
+      } else if (kOhm < 30) {
+        level = 'ok'
+        badge = '达标'
       } else if (kOhm < 50) {
         level = 'warn'
         badge = '一般'
@@ -187,6 +190,7 @@ const auxItems = computed(() => items.value.filter((item) => !item.isScalp))
 
 const summary = computed(() => {
   let good = 0
+  let ok = 0
   let warn = 0
   let bad = 0
   let open = 0
@@ -194,15 +198,17 @@ const summary = computed(() => {
   let idle = 0
   for (const item of items.value) {
     if (item.level === 'good') good++
+    else if (item.level === 'ok') ok++
     else if (item.level === 'warn') warn++
     else if (item.level === 'bad') bad++
     else if (item.level === 'open') open++
     else if (item.level === 'pending') pending++
     else idle++
   }
-  const detected = good + warn + bad
+  const qualified = good + ok
+  const detected = qualified + warn + bad
   const total = items.value.length
-  return { good, warn, bad, open, pending, idle, detected, total }
+  return { good, ok, warn, bad, open, pending, idle, qualified, detected, total }
 })
 
 type BannerTone = 'live' | 'waiting' | 'warn' | 'error' | 'idle'
@@ -276,7 +282,9 @@ const banner = computed<{
       subline:
         summary.value.good === total && total > 0
           ? '所有通道阻抗均为良好 (<10 kΩ)，可以直接开始信号采集'
-          : `良好 ${summary.value.good} · 一般 ${summary.value.warn} · 偏高 ${summary.value.bad}${open > 0 ? ` · 开路 ${open}` : ''}`,
+          : summary.value.qualified === total && total > 0
+            ? `所有通道阻抗均已达标 (<30 kΩ：良好 ${summary.value.good} · 达标 ${summary.value.ok})，可以开始信号采集`
+            : `达标 (<30 kΩ) ${summary.value.qualified}/${total} · 良好 ${summary.value.good} · 微绿 ${summary.value.ok} · 一般 ${summary.value.warn} · 偏高 ${summary.value.bad}${open > 0 ? ` · 开路 ${open}` : ''}`,
       scalpBadge: `实时 · 已测 ${detected}/${total} · 第 ${imp.value.frameSeq} 次`,
     }
   }
@@ -339,8 +347,9 @@ const progressTone = computed<'normal' | 'delay' | 'stale'>(() => {
     <div class="imp-header">
       <div class="legend">
         <span class="legend-item"><span class="dot good" /> 良好 (&lt;10 kΩ): <strong>{{ summary.good }}</strong></span>
-        <span class="legend-item"><span class="dot warn" /> 一般 (10–50 kΩ): <strong>{{ summary.warn }}</strong></span>
-        <span class="legend-item"><span class="dot bad" /> 偏高 (&gt;50 kΩ): <strong>{{ summary.bad }}</strong></span>
+        <span class="legend-item"><span class="dot ok" /> 达标 (10–30 kΩ): <strong>{{ summary.ok }}</strong></span>
+        <span class="legend-item"><span class="dot warn" /> 一般 (30–50 kΩ): <strong>{{ summary.warn }}</strong></span>
+        <span class="legend-item"><span class="dot bad" /> 偏高 (&ge;50 kΩ): <strong>{{ summary.bad }}</strong></span>
         <span class="legend-item"><span class="dot open" /> 未接触/开路: <strong>{{ summary.open }}</strong></span>
         <span v-if="summary.pending > 0" class="legend-item">
           <span class="dot pending" /> 等待首帧: <strong>{{ summary.pending }}</strong>
@@ -561,6 +570,7 @@ const progressTone = computed<'normal' | 'delay' | 'stale'>(() => {
   border-radius: 50%;
 }
 .dot.good { background: var(--success); }
+.dot.ok { background: #84cc16; }
 .dot.warn { background: var(--warning); }
 .dot.bad { background: var(--danger); }
 .dot.open {
@@ -820,8 +830,13 @@ const progressTone = computed<'normal' | 'delay' | 'stale'>(() => {
 }
 
 .imp-card.good {
-  border-color: rgba(34, 197, 94, 0.45);
-  background: rgba(34, 197, 94, 0.08);
+  border-color: rgba(34, 197, 94, 0.48);
+  background: rgba(34, 197, 94, 0.09);
+}
+
+.imp-card.ok {
+  border-color: rgba(132, 204, 22, 0.5);
+  background: rgba(132, 204, 22, 0.1);
 }
 
 .imp-card.warn {
@@ -888,6 +903,16 @@ const progressTone = computed<'normal' | 'delay' | 'stale'>(() => {
 .imp-tag.good {
   background: var(--pill-signal-bg);
   color: var(--ok-text);
+}
+
+.imp-tag.ok {
+  background: rgba(132, 204, 22, 0.18);
+  color: #a3e635;
+}
+
+:global(:root[data-theme='light']) .imp-tag.ok {
+  background: rgba(132, 204, 22, 0.18);
+  color: #4d7c0f;
 }
 
 .imp-tag.warn {

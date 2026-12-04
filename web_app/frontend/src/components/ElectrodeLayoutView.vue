@@ -242,17 +242,25 @@ function syncFromConnectedDevice(): void {
   }
 }
 
+const connectedLayoutSignature = computed(() => {
+  if (!store.isConnected) return 'disconnected'
+  const layoutSig = store.status.channel_layout
+    .map((s) => `${s.hw_index}:${s.enabled ? 1 : 0}:${s.label}`)
+    .join('|')
+  return `${store.status.device_key ?? ''}:${store.status.subtype ?? ''}:${store.status.active_preset_id ?? ''}:${layoutSig}`
+})
+
 watch(
-  () => [store.isConnected, store.status.channel_layout, store.status.active_preset_id] as const,
-  ([connected]) => {
-    if (connected) {
+  connectedLayoutSignature,
+  (sig) => {
+    if (sig !== 'disconnected') {
       syncFromConnectedDevice()
     } else {
       lastRestoredNoticeKey.value = ''
       tryRestoreOfflineLayout()
     }
   },
-  { immediate: true, deep: true },
+  { immediate: true },
 )
 
 watch(

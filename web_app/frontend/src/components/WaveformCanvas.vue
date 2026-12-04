@@ -307,12 +307,21 @@ const visibleEnd = computed(() =>
   Math.min(totalChannels.value, visibleStart.value + pageSize.value),
 )
 
-watch(
-  () => store.status.channels,
-  () => {
-    hiddenIndices.value = []
-  },
+const channelStreamSignature = computed(() =>
+  enabledSlots.value.map((s) => `${s.hw_index}:${s.label}`).join('\u0000'),
 )
+
+watch(channelStreamSignature, () => {
+  hiddenIndices.value = []
+})
+
+function showAllChannels(): void {
+  hiddenIndices.value = []
+}
+
+function hideAllChannels(): void {
+  hiddenIndices.value = enabledSlots.value.map((_, idx) => idx)
+}
 
 function toggleStreamChannel(streamIdx: number): void {
   const idx = hiddenIndices.value.indexOf(streamIdx)
@@ -371,10 +380,11 @@ watch(windowSec, () => {
 })
 
 watch(
-  () => store.status.channels,
-  (chs) => {
-    if (chs.length > 0) {
-      initBuffers(chs.length, store.status.display_fs || store.status.fs || 500)
+  () => `${store.status.channels.length}:${store.status.display_fs || store.status.fs || 500}`,
+  () => {
+    const chCount = store.status.channels.length
+    if (chCount > 0) {
+      initBuffers(chCount, store.status.display_fs || store.status.fs || 500)
     } else {
       ringChannels = 0
       ringBuffers = []
@@ -1769,7 +1779,8 @@ onUnmounted(() => {
     </div>
 
     <div v-if="showChannelPicker && enabledSlots.length > 0" class="picker-bar">
-      <button class="btn btn-sm" @click="hiddenIndices = []">全部显示</button>
+      <button class="btn btn-sm" @click="showAllChannels">全部显示</button>
+      <button class="btn btn-sm" @click="hideAllChannels">全部隐藏</button>
       <label
         v-for="(slot, idx) in enabledSlots"
         :key="slot.hw_index"
