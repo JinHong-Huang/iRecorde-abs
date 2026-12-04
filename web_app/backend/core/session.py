@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import struct
 import time
 from datetime import datetime
@@ -22,6 +23,33 @@ from .signal_proc import (
 BINARY_HEADER_STRUCT = struct.Struct("<2sBBIIfd")
 IMPEDANCE_POLL_INTERVAL_SEC = 0.5
 IMPEDANCE_STALE_THRESHOLD_MS = 6000
+_BDF_STAMP_RE = re.compile(r"_\d{8}_\d{6}$")
+_UNSAFE_FILENAME_RE = re.compile(r'[<>:"/\\|?*\s]+')
+
+
+def build_bdf_filename(
+    filename: Optional[str],
+    dev_name: Optional[str] = None,
+    now: Optional[datetime] = None,
+) -> str:
+    """Build a safe timestamped .bdf filename (e.g. 'wzh' -> 'wzh_20261204_182545.bdf')."""
+    stamp = (now or datetime.now()).strftime("%Y%m%d_%H%M%S")
+    raw = (filename or "").strip()
+    if raw:
+        base = Path(raw).name
+        if base.lower().endswith(".bdf"):
+            base = base[:-4]
+        stem = _UNSAFE_FILENAME_RE.sub("_", base).strip("._")
+    else:
+        stem = ""
+
+    if not stem:
+        fallback = (dev_name or "eConEXG").strip()
+        stem = _UNSAFE_FILENAME_RE.sub("_", fallback).strip("._") or "eConEXG"
+
+    if not _BDF_STAMP_RE.search(stem):
+        stem = f"{stem}_{stamp}"
+    return f"{stem}.bdf"
 
 
 class StreamSubscriber:
@@ -442,13 +470,7 @@ class AcquisitionSession:
                 raise RuntimeError("Data acquisition must be running to start BDF recording.")
             adapter = self._adapter
             self._recordings_dir.mkdir(parents=True, exist_ok=True)
-            if not filename or not filename.strip():
-                stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-                safe_name = (self._dev_name or "eConEXG").replace("/", "_").replace(" ", "_")
-                filename = f"{safe_name}_{stamp}.bdf"
-            clean_name = Path(filename.strip()).name
-            if not clean_name.lower().endswith(".bdf"):
-                clean_name += ".bdf"
+            clean_name = build_bdf_filename(filename, dev_name=self._dev_name)
             target_path = str(self._recordings_dir / clean_name)
 
         saved_path = adapter.start_bdf(target_path)

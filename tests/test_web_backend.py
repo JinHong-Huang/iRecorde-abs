@@ -774,3 +774,20 @@ def test_phase_continuous_decimation_and_waveform_display_settings(tmp_path: Pat
             assert wf2["line_width"] == "thin"
     finally:
         settings_store.set_settings_file(prev_file)
+
+
+def test_bdf_filename_always_includes_timestamp() -> None:
+    from datetime import datetime
+    from web_app.backend.core.session import build_bdf_filename
+
+    fixed_now = datetime(2026, 12, 4, 18, 25, 45)
+    assert build_bdf_filename("wzh", "SIM-001", now=fixed_now) == "wzh_20261204_182545.bdf"
+    assert build_bdf_filename("wzh.bdf", "SIM-001", now=fixed_now) == "wzh_20261204_182545.bdf"
+    assert build_bdf_filename("wzh.BDF", "SIM-001", now=fixed_now) == "wzh_20261204_182545.bdf"
+    assert (
+        build_bdf_filename("wzh_20261204_180000.bdf", "SIM-001", now=fixed_now)
+        == "wzh_20261204_180000.bdf"
+    )
+    assert build_bdf_filename("", "SIM-001", now=fixed_now) == "SIM-001_20261204_182545.bdf"
+    assert build_bdf_filename(None, "iRecorder W16", now=fixed_now) == "iRecorder_W16_20261204_182545.bdf"
+    assert build_bdf_filename("../sub/wzh test", "SIM-001", now=fixed_now) == "wzh_test_20261204_182545.bdf"

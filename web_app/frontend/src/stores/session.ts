@@ -642,11 +642,26 @@ export const useSessionStore = defineStore('session', () => {
     }
   }
 
-  async function updateFilter(filter: FilterConfig): Promise<void> {
+  async function updateFilter(filter: FilterConfig): Promise<boolean> {
     try {
       status.value = await api.updateFilter(filter)
+      const f = status.value.filter
+      const modeText =
+        f.mode === 'bandpass'
+          ? `带通 ${f.low_hz ?? '-'}–${f.high_hz ?? '-'} Hz`
+          : f.mode === 'bandstop'
+            ? `带阻 ${f.low_hz ?? '-'}–${f.high_hz ?? '-'} Hz`
+            : '直通 Raw'
+      const extras: string[] = []
+      if (f.notch_hz) extras.push(`${f.notch_hz}Hz陷波`)
+      if (f.detrend) extras.push('去直流')
+      const ovCount = Object.keys(f.channel_overrides || {}).length
+      if (ovCount > 0) extras.push(`${ovCount}通道独立滤波`)
+      addLog(`已应用滤波：${modeText}${extras.length ? ` (${extras.join(' · ')})` : ''}`)
+      return true
     } catch (err) {
       addLog(`更新滤波器失败: ${(err as Error).message}`, 'error')
+      throw err
     }
   }
 

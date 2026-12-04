@@ -32,7 +32,7 @@ async function copyDataDir(): Promise<void> {
           v-model="filename"
           type="text"
           class="input file-input"
-          placeholder="BDF 文件名 (留空自动时间戳命名)"
+          placeholder="BDF 文件名 (自动附带时间戳，留空用设备名)"
           :disabled="!store.isSignal || store.status.bdf.active"
         />
         <button
