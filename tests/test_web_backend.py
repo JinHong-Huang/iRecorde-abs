@@ -257,7 +257,9 @@ def test_spa_served_when_built() -> None:
         assert '<div id="app">' in r.text
 
 
-def test_mock_session_and_ws_binary_stream() -> None:
+def test_mock_session_and_ws_binary_stream(tmp_path: Path) -> None:
+    prev_montages_dir = montage_store.montages_dir
+    montage_store.set_montages_dir(tmp_path)
     try:
         with TestClient(app) as client:
             r_scan = client.post("/api/devices/scan", json={"device_key": "mock"})
@@ -357,6 +359,7 @@ def test_mock_session_and_ws_binary_stream() -> None:
             assert r_disc.json()["state"] == "DISCONNECTED"
     finally:
         session.shutdown()
+        montage_store.set_montages_dir(prev_montages_dir)
 
 
 def test_montage_persistence_and_channel_limit(tmp_path: Path) -> None:
@@ -606,3 +609,86 @@ def test_impedance_classification_and_freshness_detection() -> None:
     r4 = adapter.read_impedance_snapshot()
     assert r4.values == [4100.0, 9900.0]
     assert r4.is_fresh is True
+
+
+def test_last_used_layout_auto_restored_on_reconnect(tmp_path: Path) -> None:
+    import json
+
+    prev_dir = montage_store.montages_dir
+    montage_store.set_montages_dir(tmp_path)
+    try:
+        with TestClient(app) as client:
+            # 1. Legacy _last_used.json only (no _last_layouts.json) should auto-restore on connect
+            (tmp_path / "_last_used.json").write_text(
+                json.dumps({"mock:Mock-8": "builtin_mi_8ch"}), encoding="utf-8"
+            )
+            r_conn1 = client.post(
+                "/api/session/connect",
+                json={"device_key": "mock", "target": "SIM-001", "fs": 500, "subtype": "Mock-8"},
+            )
+            assert r_conn1.status_code == 200
+            st1 = r_conn1.json()
+            assert st1["channels"] == ["FC3", "FC4", "C3", "Cz", "C4", "CP3", "CP4", "Pz"]
+            assert st1["active_preset_id"] == "builtin_mi_8ch"
+            assert st1["extra"].get("restored_layout") is True
+
+            # 2. Apply an UNNAMED custom layout (preset_id=None) -> disconnect -> reconnect
+            custom_slots = [
+                {"hw_index": 0, "label": "Fp1", "enabled": True},
+                {"hw_index": 1, "label": "Fp2", "enabled": True},
+                {"hw_index": 2, "label": "C3", "enabled": True},
+                {"hw_index": 3, "label": "C4", "enabled": True},
+                {"hw_index": 4, "label": "O1", "enabled": True},
+            ]
+            r_apply = client.post(
+                "/api/session/channels",
+                json={"channels": custom_slots, "preset_id": None},
+            )
+            assert r_apply.status_code == 200
+            assert r_apply.json()["channels"] == ["Fp1", "Fp2", "C3", "C4", "O1"]
+            assert r_apply.json()["active_preset_id"] is None
+
+            r_list = client.get("/api/montages")
+            assert r_list.status_code == 200
+            last_layouts = r_list.json().get("last_layouts", {})
+            assert "mock:Mock-8" in last_layouts
+            assert last_layouts["mock:Mock-8"]["preset_id"] is None
+
+            assert client.post("/api/session/disconnect").status_code == 200
+
+            r_conn2 = client.post(
+                "/api/session/connect",
+                json={"device_key": "mock", "target": "SIM-001", "fs": 500, "subtype": "Mock-8"},
+            )
+            assert r_conn2.status_code == 200
+            st2 = r_conn2.json()
+            assert st2["channels"] == ["Fp1", "Fp2", "C3", "C4", "O1"]
+            assert st2["active_preset_id"] is None
+            assert st2["extra"].get("restored_layout") is True
+
+            # 3. Apply a named preset -> disconnect -> reconnect -> auto-restored with preset_id
+            ssvep_slots = [
+                {"hw_index": i, "label": lbl, "enabled": True}
+                for i, lbl in enumerate(["PO7", "PO3", "POz", "PO4", "PO8", "O1", "Oz", "O2"])
+            ]
+            assert (
+                client.post(
+                    "/api/session/channels",
+                    json={"channels": ssvep_slots, "preset_id": "builtin_ssvep_8ch"},
+                ).status_code
+                == 200
+            )
+            assert client.post("/api/session/disconnect").status_code == 200
+
+            r_conn3 = client.post(
+                "/api/session/connect",
+                json={"device_key": "mock", "target": "SIM-001", "fs": 500, "subtype": "Mock-8"},
+            )
+            assert r_conn3.status_code == 200
+            st3 = r_conn3.json()
+            assert st3["channels"] == ["PO7", "PO3", "POz", "PO4", "PO8", "O1", "Oz", "O2"]
+            assert st3["active_preset_id"] == "builtin_ssvep_8ch"
+            assert st3["extra"].get("restored_layout") is True
+    finally:
+        session.shutdown()
+        montage_store.set_montages_dir(prev_dir)

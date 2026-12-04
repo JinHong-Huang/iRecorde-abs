@@ -249,7 +249,7 @@ def session_status() -> dict[str, Any]:
 @app.post("/api/session/connect")
 def session_connect(req: ConnectRequest) -> dict[str, Any]:
     try:
-        return session.connect(
+        status = session.connect(
             device_key=req.device_key,
             target=req.target,
             fs=req.fs,
@@ -257,6 +257,34 @@ def session_connect(req: ConnectRequest) -> dict[str, Any]:
         )
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    # Auto-restore the last applied electrode layout for this device/subtype
+    dev_key = status.get("device_key")
+    if dev_key:
+        saved_layout = montage_store.get_last_layout(str(dev_key), status.get("subtype"))
+        max_ch = int(status.get("max_channels", 0) or 0)
+        if saved_layout and isinstance(saved_layout.get("channels"), list) and max_ch > 0:
+            saved_channels = saved_layout["channels"]
+            valid_for_dev = (
+                len(saved_channels) <= max_ch
+                and all(0 <= int(s.get("hw_index", -1)) < max_ch for s in saved_channels)
+                and any(bool(s.get("enabled", True)) for s in saved_channels)
+            )
+            if valid_for_dev:
+                try:
+                    preset_id = saved_layout.get("preset_id")
+                    # Ensure referenced preset still exists; otherwise still restore slots as custom
+                    if preset_id and montage_store.get_preset(str(preset_id)) is None:
+                        preset_id = None
+                    status = session.apply_channel_layout(
+                        layout=saved_channels,
+                        preset_id=preset_id,
+                        restored_name=str(saved_layout.get("preset_name") or "上次自定义布置"),
+                    )
+                except Exception:
+                    # Never block device connection if a saved layout cannot be applied
+                    pass
+    return status
 
 
 @app.post("/api/session/disconnect")
@@ -333,6 +361,7 @@ def list_montages() -> dict[str, Any]:
     return {
         "presets": montage_store.list_presets(),
         "last_used": montage_store.get_last_used_map(),
+        "last_layouts": montage_store.get_last_layouts_map(),
         "montages_dir": str(montage_store.montages_dir),
     }
 
@@ -371,11 +400,25 @@ def session_channels(req: ApplyChannelsRequest) -> dict[str, Any]:
             layout=[slot.model_dump() for slot in req.channels],
             preset_id=req.preset_id,
         )
-        if req.preset_id and status.get("device_key"):
-            montage_store.set_last_used(
-                str(status["device_key"]),
-                status.get("subtype"),
-                req.preset_id,
+        if status.get("device_key") and status.get("channel_layout"):
+            preset_name: Optional[str] = None
+            montage_system: Optional[str] = None
+            if req.preset_id:
+                preset_obj = montage_store.get_preset(req.preset_id)
+                if preset_obj is not None:
+                    preset_name = str(preset_obj.get("name", "")) or None
+                    montage_system = str(preset_obj.get("montage_system", "")) or None
+            if montage_system is None:
+                cur_settings = settings_store.load()
+                montage_system = str(cur_settings.get("montage", {}).get("system", "10-10"))
+            montage_store.set_last_layout(
+                device_key=str(status["device_key"]),
+                subtype=status.get("subtype"),
+                channels=status["channel_layout"],
+                max_channels=int(status.get("max_channels", len(status["channel_layout"]))),
+                preset_id=req.preset_id,
+                preset_name=preset_name,
+                montage_system=montage_system,
             )
         return status
     except Exception as exc:

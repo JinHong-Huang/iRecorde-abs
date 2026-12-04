@@ -13,6 +13,7 @@ import {
   type HealthInfo,
   type ImpedanceChannelStatus,
   type ImpedanceTelemetry,
+  type LastUsedLayout,
   type MontagePreset,
   type ScanItem,
   type SessionStatus,
@@ -321,6 +322,7 @@ export const useSessionStore = defineStore('session', () => {
   }
   const montages = ref<MontagePreset[]>([])
   const lastUsedMontages = ref<Record<string, string>>({})
+  const lastUsedLayouts = ref<Record<string, LastUsedLayout>>({})
   const montagesDir = ref('')
   const wsConnected = ref(false)
   const busy = ref(false)
@@ -412,6 +414,7 @@ export const useSessionStore = defineStore('session', () => {
       const res = await api.listMontages()
       montages.value = res.presets
       lastUsedMontages.value = res.last_used
+      lastUsedLayouts.value = res.last_layouts ?? {}
       montagesDir.value = res.montages_dir
     } catch (err) {
       addLog(`加载电极方案列表失败: ${(err as Error).message}`, 'error')
@@ -472,6 +475,7 @@ export const useSessionStore = defineStore('session', () => {
       triggerStatus.value = trg
       montages.value = mnt.presets
       lastUsedMontages.value = mnt.last_used
+      lastUsedLayouts.value = mnt.last_layouts ?? {}
       montagesDir.value = mnt.montages_dir
       settings.value = deepMergeObjects(DEFAULT_UI_SETTINGS, cfg.settings)
       document.documentElement.dataset.theme = settings.value.theme
@@ -551,7 +555,15 @@ export const useSessionStore = defineStore('session', () => {
     try {
       status.value = await api.connect(deviceKey, target, fs, subtype)
       resetImpedance(false)
-      addLog(`已连接 ${status.value.name ?? deviceKey} (${status.value.fs} Hz, ${status.value.channels.length} ch)`)
+      const restored = Boolean(status.value.extra?.restored_layout)
+      const restoredName = String(status.value.extra?.restored_layout_name ?? '')
+      if (restored) {
+        addLog(
+          `已连接 ${status.value.name ?? deviceKey} (${status.value.fs} Hz)，已自动恢复上次电极布置「${restoredName || '上次布置'}」(${status.value.channels.length} ch)`,
+        )
+      } else {
+        addLog(`已连接 ${status.value.name ?? deviceKey} (${status.value.fs} Hz, ${status.value.channels.length} ch)`)
+      }
     } catch (err) {
       addLog(`连接失败: ${(err as Error).message}`, 'error')
       throw err
@@ -749,6 +761,7 @@ export const useSessionStore = defineStore('session', () => {
     impedance,
     montages,
     lastUsedMontages,
+    lastUsedLayouts,
     montagesDir,
     wsConnected,
     busy,

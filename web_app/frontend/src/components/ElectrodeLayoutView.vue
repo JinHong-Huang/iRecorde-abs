@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import type { ChannelSlot, MontagePreset } from '../api/client'
+import type { ChannelSlot, LastUsedLayout, MontagePreset } from '../api/client'
 import { findElectrodeCoord, normalizeElectrodeName, type MontageSystem } from '../data/montage1020'
 import { useSessionStore } from '../stores/session'
 import ScalpMontage from './ScalpMontage.vue'
+
+const OFFLINE_DRAFT_STORAGE_KEY = 'econexg-offline-layout-v1'
 
 const store = useSessionStore()
 
@@ -46,6 +48,8 @@ const saveName = ref('')
 const saveDesc = ref('')
 const noticeMsg = ref<{ type: 'info' | 'warn' | 'err'; text: string } | null>(null)
 const fileInputRef = ref<HTMLInputElement | null>(null)
+const offlineDirty = ref(false)
+const lastRestoredNoticeKey = ref('')
 
 const effectiveMaxChannels = computed(() =>
   store.isConnected && store.status.max_channels > 0
@@ -62,11 +66,19 @@ const canApplyToDevice = computed(() => {
   return store.isConnected && store.status.state === 'IDLE' && !store.busy
 })
 
+const activeDeviceKey = computed(() =>
+  store.isConnected ? store.status.device_key ?? '' : store.settings.device.device_key ?? '',
+)
+
+const activeSubtype = computed(() =>
+  store.isConnected ? store.status.subtype ?? '' : store.settings.device.subtype ?? '',
+)
+
 const currentDeviceLookupKey = computed(() => {
-  if (!store.status.device_key) return ''
-  return store.status.subtype
-    ? `${store.status.device_key}:${store.status.subtype}`
-    : store.status.device_key
+  if (!activeDeviceKey.value) return ''
+  return activeSubtype.value
+    ? `${activeDeviceKey.value}:${activeSubtype.value}`
+    : activeDeviceKey.value
 })
 
 const lastUsedPresetId = computed(() => {
@@ -74,9 +86,20 @@ const lastUsedPresetId = computed(() => {
   if (!key) return null
   return (
     store.lastUsedMontages[key] ??
-    store.lastUsedMontages[store.status.device_key ?? ''] ??
+    store.lastUsedMontages[activeDeviceKey.value] ??
     null
   )
+})
+
+const lastUsedLayout = computed<LastUsedLayout | null>(() => {
+  const key = currentDeviceLookupKey.value
+  if (key && store.lastUsedLayouts[key]) {
+    return store.lastUsedLayouts[key]
+  }
+  if (activeDeviceKey.value && store.lastUsedLayouts[activeDeviceKey.value]) {
+    return store.lastUsedLayouts[activeDeviceKey.value]
+  }
+  return null
 })
 
 const selectedPresetObj = computed<MontagePreset | null>(() => {
@@ -91,39 +114,181 @@ function buildBlankSlots(count: number): ChannelSlot[] {
   }))
 }
 
+function slotsMatchPreset(slots: ChannelSlot[], preset: MontagePreset | null): boolean {
+  if (!preset) return false
+  const a = slots
+    .filter((s) => s.enabled)
+    .map((s) => `${s.hw_index}:${normalizeElectrodeName(s.label)}`)
+    .sort()
+  const b = preset.channels
+    .filter((s) => s.enabled)
+    .map((s) => `${s.hw_index}:${normalizeElectrodeName(s.label)}`)
+    .sort()
+  if (a.length !== b.length) return false
+  return a.every((item, idx) => item === b[idx])
+}
+
+function saveOfflineDraft(slots: ChannelSlot[], presetId = ''): void {
+  try {
+    const payload = {
+      max_channels: slots.length,
+      preset_id: presetId,
+      updated_at: Date.now(),
+      channels: slots.map((s) => ({
+        hw_index: s.hw_index,
+        label: s.label,
+        enabled: s.enabled,
+      })),
+    }
+    localStorage.setItem(OFFLINE_DRAFT_STORAGE_KEY, JSON.stringify(payload))
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function loadOfflineDraft(): {
+  max_channels: number
+  preset_id: string
+  updated_at: number
+  channels: ChannelSlot[]
+} | null {
+  try {
+    const raw = localStorage.getItem(OFFLINE_DRAFT_STORAGE_KEY)
+    if (!raw) return null
+    const parsed = JSON.parse(raw)
+    if (!parsed || !Array.isArray(parsed.channels) || parsed.channels.length === 0) return null
+    return parsed
+  } catch {
+    return null
+  }
+}
+
+function fitChannelsToSlots(channels: ChannelSlot[], maxCh: number): ChannelSlot[] {
+  const next = buildBlankSlots(maxCh)
+  const enabledInSrc = channels.filter((c) => c.enabled)
+  const fitsByIndex = enabledInSrc.every((c) => c.hw_index >= 0 && c.hw_index < maxCh)
+  if (fitsByIndex) {
+    for (const c of channels) {
+      if (c.hw_index >= 0 && c.hw_index < maxCh) {
+        next[c.hw_index] = {
+          hw_index: c.hw_index,
+          label: c.label,
+          enabled: c.enabled,
+        }
+      }
+    }
+  } else {
+    enabledInSrc.slice(0, maxCh).forEach((c, idx) => {
+      next[idx] = { hw_index: idx, label: c.label, enabled: true }
+    })
+  }
+  return next
+}
+
+function tryRestoreOfflineLayout(): void {
+  if (store.isConnected || offlineDirty.value) return
+  const targetCh = offlineMaxChannels.value
+  const backendLayout = lastUsedLayout.value
+  const localDraft = loadOfflineDraft()
+
+  const backendFits =
+    backendLayout !== null &&
+    backendLayout.channels.filter((c) => c.enabled).length <= targetCh &&
+    backendLayout.channels.some((c) => c.enabled)
+  const localFits =
+    localDraft !== null &&
+    localDraft.max_channels === targetCh &&
+    localDraft.channels.some((c) => c.enabled)
+
+  const backendTime = backendLayout?.updated_at ? Date.parse(backendLayout.updated_at) || 0 : 0
+  const localTime = localDraft?.updated_at ?? 0
+
+  if (backendFits && (!localFits || backendTime >= localTime)) {
+    draftSlots.value = fitChannelsToSlots(backendLayout.channels, targetCh)
+    selectedPresetId.value = backendLayout.preset_id ?? ''
+    return
+  }
+  if (localFits && localDraft) {
+    draftSlots.value = fitChannelsToSlots(localDraft.channels, targetCh)
+    selectedPresetId.value = localDraft.preset_id ?? ''
+    return
+  }
+  if (draftSlots.value.length !== targetCh) {
+    draftSlots.value = buildBlankSlots(targetCh)
+  }
+}
+
 function syncFromConnectedDevice(): void {
   if (store.isConnected && store.status.channel_layout.length > 0) {
     draftSlots.value = store.status.channel_layout.map((s) => ({ ...s }))
-    if (store.status.max_channels > 32) {
+    selectedPresetId.value = store.status.active_preset_id ?? ''
+    if (store.status.max_channels > 32 && system.value === '10-20') {
       system.value = '10-5'
-    } else if (store.status.max_channels <= 16) {
-      system.value = '10-10'
     }
     activeHwIndex.value = null
+    offlineDirty.value = false
+
+    if (store.status.extra?.restored_layout) {
+      const name = String(store.status.extra.restored_layout_name ?? '上次电极布置')
+      const sig = `${currentDeviceLookupKey.value}:${store.status.channels.join(',')}`
+      if (lastRestoredNoticeKey.value !== sig) {
+        lastRestoredNoticeKey.value = sig
+        showNotice(
+          'info',
+          `已自动恢复此设备上次使用的电极布置「${name}」（${store.status.channels.length} 通道）`,
+        )
+      }
+    }
   }
 }
 
 watch(
-  () => [store.isConnected, store.status.channel_layout] as const,
+  () => [store.isConnected, store.status.channel_layout, store.status.active_preset_id] as const,
   ([connected]) => {
     if (connected) {
       syncFromConnectedDevice()
-    } else if (draftSlots.value.length === 0) {
-      draftSlots.value = buildBlankSlots(offlineMaxChannels.value)
+    } else {
+      lastRestoredNoticeKey.value = ''
+      tryRestoreOfflineLayout()
     }
   },
   { immediate: true, deep: true },
 )
 
+watch(
+  () => [store.lastUsedLayouts, currentDeviceLookupKey.value] as const,
+  () => {
+    if (!store.isConnected) {
+      tryRestoreOfflineLayout()
+    }
+  },
+  { deep: true },
+)
+
 watch(offlineMaxChannels, (nextCount) => {
   if (store.isConnected) return
-  const next = buildBlankSlots(nextCount)
-  for (let i = 0; i < Math.min(nextCount, draftSlots.value.length); i++) {
-    next[i] = { ...draftSlots.value[i], hw_index: i }
+  if (offlineDirty.value) {
+    const next = buildBlankSlots(nextCount)
+    for (let i = 0; i < Math.min(nextCount, draftSlots.value.length); i++) {
+      next[i] = { ...draftSlots.value[i], hw_index: i }
+    }
+    draftSlots.value = next
+    saveOfflineDraft(next, selectedPresetId.value)
+  } else {
+    tryRestoreOfflineLayout()
   }
-  draftSlots.value = next
   activeHwIndex.value = null
 })
+
+function markOfflineChanged(): void {
+  if (!store.isConnected) {
+    offlineDirty.value = true
+    const matched = slotsMatchPreset(draftSlots.value, selectedPresetObj.value)
+      ? selectedPresetId.value
+      : ''
+    saveOfflineDraft(draftSlots.value, matched)
+  }
+}
 
 function showNotice(type: 'info' | 'warn' | 'err', text: string): void {
   noticeMsg.value = { type, text }
@@ -141,6 +306,7 @@ function handleToggleElectrode(name: string): void {
       return
     }
     draftSlots.value[existingIdx].enabled = false
+    markOfflineChanged()
     showNotice('info', `已取消通道 CH${existingIdx + 1} (${norm})`)
     return
   }
@@ -150,6 +316,7 @@ function handleToggleElectrode(name: string): void {
     const slot = draftSlots.value[activeHwIndex.value]
     slot.label = norm
     slot.enabled = true
+    markOfflineChanged()
     showNotice('info', `已将 CH${slot.hw_index + 1} 设为 ${norm}`)
     const nextDisabled = draftSlots.value.find((s) => !s.enabled)
     activeHwIndex.value = nextDisabled ? nextDisabled.hw_index : null
@@ -167,6 +334,7 @@ function handleToggleElectrode(name: string): void {
   }
   freeSlot.label = norm
   freeSlot.enabled = true
+  markOfflineChanged()
   noticeMsg.value = null
 }
 
@@ -192,6 +360,7 @@ function handleBoxSelect(names: string[]): void {
     freeSlots[idx].label = normalizeElectrodeName(name)
     freeSlots[idx].enabled = true
   })
+  markOfflineChanged()
   showNotice('info', `已批量分配 ${unassigned.length} 个电极`)
 }
 
@@ -226,9 +395,11 @@ function loadPreset(preset: MontagePreset): void {
 
   draftSlots.value = next
   system.value = preset.montage_system
+  saveMontagePrefs()
   saveName.value = preset.builtin ? `${preset.name} (自定义)` : preset.name
   saveDesc.value = preset.description
   activeHwIndex.value = null
+  markOfflineChanged()
   showNotice('info', `已加载方案「${preset.name}」，如需下发至设备请点击「应用布置到设备」`)
 }
 
@@ -238,6 +409,28 @@ function handleLoadSelectedPreset(): void {
 }
 
 function handleLoadLastUsed(): void {
+  if (lastUsedLayout.value) {
+    const layout = lastUsedLayout.value
+    const enabledCount = layout.channels.filter((c) => c.enabled).length
+    if (enabledCount > effectiveMaxChannels.value) {
+      showNotice(
+        'err',
+        `上次布置需要 ${enabledCount} 个通道，超过当前上限 (${effectiveMaxChannels.value} 通道)。`,
+      )
+      return
+    }
+    draftSlots.value = fitChannelsToSlots(layout.channels, effectiveMaxChannels.value)
+    selectedPresetId.value = layout.preset_id ?? ''
+    if (layout.montage_system) {
+      system.value = layout.montage_system
+      saveMontagePrefs()
+    }
+    activeHwIndex.value = null
+    markOfflineChanged()
+    const displayName = layout.preset_name || '上次自定义布置'
+    showNotice('info', `已加载「${displayName}」(${enabledCount} ch)，点击「应用布置到设备」生效`)
+    return
+  }
   if (!lastUsedPresetId.value) return
   const found = store.montages.find((m) => m.id === lastUsedPresetId.value)
   if (!found) {
@@ -294,13 +487,16 @@ async function handleDeletePreset(): Promise<void> {
 function handleRestoreDefault(): void {
   if (store.isConnected && store.status.default_channel_layout.length > 0) {
     draftSlots.value = store.status.default_channel_layout.map((s) => ({ ...s }))
+    selectedPresetId.value = ''
     showNotice('info', '已恢复为设备出厂默认导联（需点击「应用布置到设备」生效）')
   }
 }
 
 function handleClearAll(): void {
   draftSlots.value = buildBlankSlots(effectiveMaxChannels.value)
+  selectedPresetId.value = ''
   activeHwIndex.value = 0
+  markOfflineChanged()
   showNotice('info', '已清空所有槽位，请从左侧头皮图点选电极')
 }
 
@@ -310,11 +506,13 @@ async function handleApplyToDevice(): Promise<void> {
     return
   }
   try {
-    await store.applyChannelLayout(
-      draftSlots.value,
-      selectedPresetObj.value?.id ?? null,
-    )
-    showNotice('info', `已成功应用 ${enabledSlots.value.length} 通道导联到设备与 BDF/LSL`)
+    const matchedPresetId = slotsMatchPreset(draftSlots.value, selectedPresetObj.value)
+      ? (selectedPresetObj.value?.id ?? null)
+      : null
+    await store.applyChannelLayout(draftSlots.value, matchedPresetId)
+    selectedPresetId.value = matchedPresetId ?? ''
+    saveOfflineDraft(draftSlots.value, matchedPresetId ?? '')
+    showNotice('info', `已成功应用并记住 ${enabledSlots.value.length} 通道导联（下次连接此设备将自动恢复）`)
   } catch (err) {
     showNotice('err', (err as Error).message)
   }
@@ -487,9 +685,9 @@ function isScalpElectrode(label: string): boolean {
             加载方案
           </button>
           <button
-            v-if="lastUsedPresetId"
+            v-if="lastUsedLayout || lastUsedPresetId"
             class="btn btn-sm"
-            title="加载此设备型号上次使用过的方案"
+            :title="`加载上次使用过的布置：${lastUsedLayout?.preset_name || '上次自定义布置'}`"
             @click="handleLoadLastUsed"
           >
             加载上次
@@ -574,7 +772,7 @@ function isScalpElectrode(label: string): boolean {
               >
                 <td class="mono ch-num">#{{ slot.hw_index + 1 }}</td>
                 <td @click.stop>
-                  <input v-model="slot.enabled" type="checkbox" />
+                  <input v-model="slot.enabled" type="checkbox" @change="markOfflineChanged" />
                 </td>
                 <td @click.stop>
                   <input
@@ -582,6 +780,7 @@ function isScalpElectrode(label: string): boolean {
                     type="text"
                     class="input input-cell mono"
                     :disabled="!slot.enabled"
+                    @input="markOfflineChanged"
                   />
                 </td>
                 <td class="mono site-tag">

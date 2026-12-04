@@ -117,9 +117,19 @@ export interface MontagePreset {
   channels: ChannelSlot[]
 }
 
+export interface LastUsedLayout {
+  preset_id: string | null
+  preset_name: string | null
+  max_channels: number
+  montage_system: '10-20' | '10-10' | '10-5'
+  channels: ChannelSlot[]
+  updated_at: string
+}
+
 export interface MontageListResponse {
   presets: MontagePreset[]
   last_used: Record<string, string>
+  last_layouts?: Record<string, LastUsedLayout>
   montages_dir: string
 }
 

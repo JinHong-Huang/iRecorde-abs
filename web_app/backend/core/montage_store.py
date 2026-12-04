@@ -167,8 +167,17 @@ class MontageStore:
     def _last_used_file(self) -> Path:
         return self._dir / "_last_used.json"
 
+    def _last_layouts_file(self) -> Path:
+        return self._dir / "_last_layouts.json"
+
     def _device_key(self, device_key: str, subtype: Optional[str]) -> str:
         return f"{device_key}:{subtype}" if subtype else device_key
+
+    def get_preset(self, preset_id: str) -> Optional[dict[str, Any]]:
+        for preset in self.list_presets():
+            if str(preset.get("id")) == preset_id:
+                return preset
+        return None
 
     def list_presets(self) -> list[dict[str, Any]]:
         with self._lock:
@@ -270,3 +279,110 @@ class MontageStore:
             tmp = self._dir / "._last_used.json.tmp"
             tmp.write_text(json.dumps(mapping, ensure_ascii=False, indent=2), encoding="utf-8")
             tmp.replace(f)
+
+    def clear_last_used(self, device_key: str, subtype: Optional[str]) -> None:
+        key = self._device_key(device_key, subtype)
+        with self._lock:
+            f = self._last_used_file()
+            if not f.is_file():
+                return
+            try:
+                loaded = json.loads(f.read_text(encoding="utf-8"))
+                mapping = {str(k): str(v) for k, v in loaded.items()} if isinstance(loaded, dict) else {}
+            except Exception:
+                return
+            if key not in mapping:
+                return
+            del mapping[key]
+            tmp = self._dir / "._last_used.json.tmp"
+            tmp.write_text(json.dumps(mapping, ensure_ascii=False, indent=2), encoding="utf-8")
+            tmp.replace(f)
+
+    def get_last_layouts_map(self) -> dict[str, dict[str, Any]]:
+        with self._lock:
+            f = self._last_layouts_file()
+            raw_map: dict[str, dict[str, Any]] = {}
+            if f.is_file():
+                try:
+                    loaded = json.loads(f.read_text(encoding="utf-8"))
+                    if isinstance(loaded, dict):
+                        for k, v in loaded.items():
+                            if isinstance(v, dict) and isinstance(v.get("channels"), list):
+                                raw_map[str(k)] = v
+                except Exception:
+                    raw_map = {}
+
+        # Backfill entries that only exist in legacy _last_used.json
+        legacy = self.get_last_used_map()
+        if legacy:
+            presets_by_id = {str(p.get("id")): p for p in self.list_presets()}
+            for dev_k, pid in legacy.items():
+                if dev_k in raw_map:
+                    continue
+                preset = presets_by_id.get(pid)
+                if preset is None:
+                    continue
+                raw_map[dev_k] = {
+                    "preset_id": pid,
+                    "preset_name": str(preset.get("name", "")),
+                    "max_channels": int(preset.get("max_channels", len(preset.get("channels", [])))),
+                    "montage_system": str(preset.get("montage_system", "10-10")),
+                    "channels": preset.get("channels", []),
+                    "updated_at": str(preset.get("updated_at", "")),
+                }
+        return raw_map
+
+    def get_last_layout(
+        self,
+        device_key: str,
+        subtype: Optional[str],
+    ) -> Optional[dict[str, Any]]:
+        layouts = self.get_last_layouts_map()
+        full_key = self._device_key(device_key, subtype)
+        if full_key in layouts:
+            return layouts[full_key]
+        if subtype and device_key in layouts:
+            return layouts[device_key]
+        return None
+
+    def set_last_layout(
+        self,
+        device_key: str,
+        subtype: Optional[str],
+        channels: list[dict[str, Any]],
+        max_channels: int,
+        preset_id: Optional[str] = None,
+        preset_name: Optional[str] = None,
+        montage_system: Optional[str] = None,
+    ) -> dict[str, Any]:
+        normalized_channels = _validate_slots(channels, max_channels)
+        key = self._device_key(device_key, subtype)
+        entry: dict[str, Any] = {
+            "preset_id": preset_id,
+            "preset_name": preset_name,
+            "max_channels": int(max_channels),
+            "montage_system": montage_system if montage_system in {"10-20", "10-10", "10-5"} else "10-10",
+            "channels": normalized_channels,
+            "updated_at": datetime.now().isoformat(timespec="seconds"),
+        }
+        with self._lock:
+            self._dir.mkdir(parents=True, exist_ok=True)
+            f = self._last_layouts_file()
+            mapping: dict[str, Any] = {}
+            if f.is_file():
+                try:
+                    loaded = json.loads(f.read_text(encoding="utf-8"))
+                    if isinstance(loaded, dict):
+                        mapping = loaded
+                except Exception:
+                    mapping = {}
+            mapping[key] = entry
+            tmp = self._dir / "._last_layouts.json.tmp"
+            tmp.write_text(json.dumps(mapping, ensure_ascii=False, indent=2), encoding="utf-8")
+            tmp.replace(f)
+
+        if preset_id:
+            self.set_last_used(device_key, subtype, preset_id)
+        else:
+            self.clear_last_used(device_key, subtype)
+        return entry

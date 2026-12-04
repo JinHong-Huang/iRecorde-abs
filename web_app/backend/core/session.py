@@ -395,6 +395,7 @@ class AcquisitionSession:
         self,
         layout: list[dict[str, Any]],
         preset_id: Optional[str] = None,
+        restored_name: Optional[str] = None,
     ) -> dict[str, Any]:
         with self._lock:
             if self._adapter is None:
@@ -408,6 +409,12 @@ class AcquisitionSession:
             self._channel_layout = normalized
             self._channels = [s["label"] for s in normalized if s["enabled"]]
             self._active_preset_id = preset_id
+            if restored_name is not None:
+                self._extra["restored_layout"] = True
+                self._extra["restored_layout_name"] = restored_name
+            else:
+                self._extra.pop("restored_layout", None)
+                self._extra.pop("restored_layout_name", None)
             self._last_impedance = None
             self._last_impedance_snapshot = None
             n_ch = len(self._channels)
