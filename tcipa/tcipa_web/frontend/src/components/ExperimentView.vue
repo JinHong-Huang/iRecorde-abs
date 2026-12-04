@@ -9,6 +9,7 @@ import {
 } from '../api/client'
 
 const props = defineProps<{
+  sessionId: string
   config: SessionConfig
   initialPage: PagePayload
   initialRemainingSeconds: number
@@ -77,7 +78,7 @@ async function scheduleStimulusOnset(): Promise<void> {
       onsetPerfMs = performance.now()
       if (props.config.trigger.strategy === 'stimulus' || props.config.trigger.strategy === 'both') {
         void api
-          .markPresented(pNum, idx)
+          .markPresented(pNum, idx, props.sessionId)
           .then((res) => {
             if (res.trigger_event) {
               lastTriggerText.value = `T${res.trigger_event.code} (${res.trigger_event.status})`
@@ -103,7 +104,7 @@ async function submitDecision(decision: Decision): Promise<void> {
   }
 
   try {
-    const res = await api.respond(decision, rtSeconds, wallTime)
+    const res = await api.respond(decision, rtSeconds, wallTime, props.sessionId)
     remainingSeconds.value = res.remaining_seconds
     if (res.trigger_event) {
       lastTriggerText.value = `T${res.trigger_event.code} (${res.trigger_event.status})`
@@ -129,7 +130,7 @@ async function handleAbort(): Promise<void> {
   if (completing) return
   completing = true
   try {
-    const summary = await api.abortSession()
+    const summary = await api.abortSession(props.sessionId)
     emit('finished', summary)
   } catch {
     completing = false
@@ -140,7 +141,7 @@ async function handleComplete(): Promise<void> {
   if (completing) return
   completing = true
   try {
-    const summary = await api.completeSession()
+    const summary = await api.completeSession(props.sessionId)
     emit('finished', summary)
   } catch {
     completing = false
@@ -232,11 +233,12 @@ onUnmounted(() => {
 
     <div class="exp-main">
       <aside class="rule-pane">
-        <div class="section-title">特殊符号区</div>
+        <div class="section-title">对照规则区</div>
+        <div class="rule-sub">目标=阳性 · 黄底=特殊</div>
         <div class="rule-header-row">
           <span></span>
-          <span>阳性</span>
-          <span>阳性</span>
+          <span>目标</span>
+          <span>目标</span>
           <span>特殊</span>
         </div>
         <div
@@ -276,7 +278,7 @@ onUnmounted(() => {
       </aside>
 
       <section class="matrix-pane">
-        <div class="section-title">实验判断区（普通符号）</div>
+        <div class="section-title">逐格判断区（按红框顺序）</div>
         <div class="matrix-wrap">
           <div
             class="col-headers"
@@ -311,7 +313,7 @@ onUnmounted(() => {
 
     <footer class="exp-footer">
       <div v-if="config.input_mode === 'KEYBOARD'" class="key-hint mono">
-        J = Ignore（忽略） &nbsp;|&nbsp; K = Yes（是） &nbsp;|&nbsp; L = No（否） &nbsp;|&nbsp; Esc = 安全中止
+        J = Ignore（非目标跳过） &nbsp;|&nbsp; K = Yes（目标+前为特殊） &nbsp;|&nbsp; L = No（目标+前非特殊） &nbsp;|&nbsp; Esc = 安全中止
       </div>
       <div
         v-else
@@ -409,7 +411,14 @@ onUnmounted(() => {
   font-size: 16px;
   font-weight: 600;
   color: #1e293b;
-  margin-bottom: 10px;
+  margin-bottom: 6px;
+}
+
+.rule-sub {
+  text-align: center;
+  font-size: 11px;
+  color: #64748b;
+  margin-bottom: 8px;
 }
 
 .rule-header-row {

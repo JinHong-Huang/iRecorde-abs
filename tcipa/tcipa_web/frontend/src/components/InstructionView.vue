@@ -39,8 +39,8 @@ onUnmounted(() => {
     <div class="inst-card card">
       <div class="inst-header">
         <div>
-          <h2>实验规则说明</h2>
-          <p class="inst-sub">请结合下方示例理解作答规则，并可先用 5 格试做练习熟悉按键</p>
+          <h2>实验前答题指引</h2>
+          <p class="inst-sub">按下方 3 步快速看懂规则并仿真热身；已熟悉规则可直接开始正式实验</p>
         </div>
         <div class="meta-chips">
           <span class="chip">矩阵 {{ config.rows }}×{{ config.columns }}</span>

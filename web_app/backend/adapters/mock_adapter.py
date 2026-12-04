@@ -266,9 +266,9 @@ class MockAdapter(BaseDeviceAdapter):
                 return True
             try:
                 from eConEXG.utils.lslWrapper import lslSender
-            except ImportError as exc:
+            except (ImportError, RuntimeError) as exc:
                 raise RuntimeError(
-                    "pylsl / liblsl is not available. Install `eConEXG[lsl]` to enable LSL."
+                    f"pylsl / liblsl is not available ({exc}). Install `eConEXG[lsl]` to enable LSL."
                 ) from exc
             chs_dict = {i: name for i, name in enumerate(self._channels)}
             self._lsl_sender = lslSender(

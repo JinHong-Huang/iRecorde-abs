@@ -6,7 +6,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-from fastapi import Body, FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import Body, FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -66,15 +66,21 @@ class StartSessionRequest(BaseModel):
     config: Optional[dict[str, Any]] = None
 
 
+class SessionActionRequest(BaseModel):
+    session_id: Optional[str] = None
+
+
 class PresentedRequest(BaseModel):
     page_number: int
     index: int
+    session_id: Optional[str] = None
 
 
 class RespondRequest(BaseModel):
     decision: str
     rt_seconds: float
     wall_time: Optional[str] = None
+    session_id: Optional[str] = None
 
 
 @asynccontextmanager
@@ -197,47 +203,95 @@ def session_state() -> dict[str, Any]:
 
 
 @app.post("/api/session/start")
-def session_start(req: StartSessionRequest) -> dict[str, Any]:
+def session_start(req: StartSessionRequest, request: Request) -> dict[str, Any]:
     try:
-        return manager.start_session(req.participant, req.config)
+        client_ip = request.client.host if request.client else ""
+        return manager.start_session(req.participant, req.config, client_ip=client_ip)
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.post("/api/session/begin")
-def session_begin() -> dict[str, Any]:
+def session_begin(
+    req: Optional[SessionActionRequest] = Body(default=None),
+    session_id: Optional[str] = None,
+) -> dict[str, Any]:
     try:
-        return manager.begin_session()
+        sid = (req.session_id if req else None) or session_id
+        return manager.begin_session(session_id=sid)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.post("/api/session/presented")
 def session_presented(req: PresentedRequest) -> dict[str, Any]:
-    return manager.mark_presented(req.page_number, req.index)
+    return manager.mark_presented(req.page_number, req.index, session_id=req.session_id)
 
 
 @app.post("/api/session/respond")
 def session_respond(req: RespondRequest) -> dict[str, Any]:
     try:
-        return manager.record_response(req.decision, req.rt_seconds, req.wall_time)
+        return manager.record_response(
+            req.decision, req.rt_seconds, req.wall_time, session_id=req.session_id
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.post("/api/session/abort")
-def session_abort() -> dict[str, Any]:
-    return manager.finish_session(aborted=True)
+def session_abort(
+    req: Optional[SessionActionRequest] = Body(default=None),
+    session_id: Optional[str] = None,
+) -> dict[str, Any]:
+    try:
+        sid = (req.session_id if req else None) or session_id
+        return manager.finish_session(aborted=True, session_id=sid)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.post("/api/session/complete")
-def session_complete() -> dict[str, Any]:
-    return manager.finish_session(aborted=False)
+def session_complete(
+    req: Optional[SessionActionRequest] = Body(default=None),
+    session_id: Optional[str] = None,
+) -> dict[str, Any]:
+    try:
+        sid = (req.session_id if req else None) or session_id
+        return manager.finish_session(aborted=False, session_id=sid)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.post("/api/session/reset")
-def session_reset() -> dict[str, Any]:
-    return manager.reset_to_idle()
+def session_reset(
+    req: Optional[SessionActionRequest] = Body(default=None),
+    session_id: Optional[str] = None,
+) -> dict[str, Any]:
+    sid = (req.session_id if req else None) or session_id
+    return manager.reset_to_idle(session_id=sid)
+
+
+@app.delete("/api/monitor/sessions/{session_id}")
+def delete_monitor_session(session_id: str) -> dict[str, Any]:
+    try:
+        return manager.remove_session(session_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/monitor/sessions/clear")
+def clear_finished_monitor_sessions() -> dict[str, Any]:
+    return manager.clear_finished_sessions()
 
 
 @app.get("/api/files")
@@ -245,10 +299,10 @@ def list_files() -> dict[str, Any]:
     return {"files": manager.list_files()}
 
 
-@app.get("/api/files/{filename}")
-def download_file(filename: str) -> FileResponse:
+@app.get("/api/files/{file_path:path}")
+def download_file(file_path: str) -> FileResponse:
     try:
-        path = manager.resolve_download_path(filename)
+        path = manager.resolve_download_path(file_path)
         return FileResponse(path, filename=path.name)
     except (ValueError, FileNotFoundError) as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc

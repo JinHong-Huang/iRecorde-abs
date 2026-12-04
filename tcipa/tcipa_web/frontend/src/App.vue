@@ -13,11 +13,11 @@ import InstructionView from './components/InstructionView.vue'
 import MonitorView from './components/MonitorView.vue'
 import RuleGuidePanel from './components/RuleGuidePanel.vue'
 import SetupView from './components/SetupView.vue'
-import SummaryView from './components/SummaryView.vue'
 
 const isMonitorRoute = computed(() => window.location.pathname.startsWith('/monitor'))
 const view = ref<'setup' | 'instructions' | 'experiment' | 'summary'>('setup')
 const showGuideModal = ref(false)
+const previewConfig = ref<SessionConfig | null>(null)
 
 const meta = ref<MetaOptions | null>(null)
 const config = ref<SessionConfig>({
@@ -55,15 +55,26 @@ const triggerStatus = ref<TriggerStatus>({
   recent_events: [],
 })
 
+const activeSessionId = ref<string | null>(null)
 const activePage = ref<PagePayload | null>(null)
 const remainingSeconds = ref(900)
 const summary = ref<SummaryPayload | null>(null)
 const busy = ref(false)
 
+function closeGuideModal(): void {
+  showGuideModal.value = false
+  previewConfig.value = null
+}
+
+function openGuidePreview(liveCfg?: SessionConfig): void {
+  previewConfig.value = liveCfg ? (JSON.parse(JSON.stringify(liveCfg)) as SessionConfig) : null
+  showGuideModal.value = true
+}
+
 function onGlobalKeyDown(evt: KeyboardEvent): void {
   if (evt.key === 'Escape' && showGuideModal.value && view.value === 'setup') {
     evt.preventDefault()
-    showGuideModal.value = false
+    closeGuideModal()
   }
 }
 
@@ -84,16 +95,18 @@ onUnmounted(() => {
   window.removeEventListener('keydown', onGlobalKeyDown)
 })
 
-function handleStarted(payload: { config: SessionConfig }): void {
+function handleStarted(payload: { sessionId: string; config: SessionConfig }): void {
+  activeSessionId.value = payload.sessionId
   config.value = payload.config
-  showGuideModal.value = false
+  closeGuideModal()
   view.value = 'instructions'
 }
 
 async function handleBegin(): Promise<void> {
   busy.value = true
   try {
-    const res = await api.beginSession()
+    const res = await api.beginSession(activeSessionId.value)
+    activeSessionId.value = res.session_id
     config.value = res.config
     activePage.value = res.page
     remainingSeconds.value = res.remaining_seconds
@@ -106,8 +119,11 @@ async function handleBegin(): Promise<void> {
 async function handleAbortFromInstructions(): Promise<void> {
   busy.value = true
   try {
-    await api.abortSession()
-    await api.resetSession()
+    if (activeSessionId.value) {
+      await api.abortSession(activeSessionId.value)
+      await api.removeMonitorSession(activeSessionId.value).catch(() => {})
+    }
+    activeSessionId.value = null
     view.value = 'setup'
   } finally {
     busy.value = false
@@ -120,8 +136,8 @@ function handleFinished(s: SummaryPayload): void {
   view.value = 'summary'
 }
 
-async function handleSummaryDone(): Promise<void> {
-  await api.resetSession()
+function handleSummaryDone(): void {
+  activeSessionId.value = null
   summary.value = null
   view.value = 'setup'
 }
@@ -143,7 +159,7 @@ function openMonitorWindow(): void {
           v-if="!isMonitorRoute && view === 'setup'"
           class="btn btn-sm"
           type="button"
-          @click="showGuideModal = true"
+          @click="openGuidePreview()"
         >
           答题规则与示例
         </button>
@@ -169,6 +185,7 @@ function openMonitorWindow(): void {
         @config-saved="(c) => (config = c)"
         @trigger-updated="(st) => (triggerStatus = st)"
         @open-monitor="openMonitorWindow"
+        @open-guide="openGuidePreview"
       />
       <InstructionView
         v-else-if="view === 'instructions'"
@@ -179,13 +196,14 @@ function openMonitorWindow(): void {
         @abort="handleAbortFromInstructions"
       />
       <ExperimentView
-        v-else-if="view === 'experiment' && activePage"
+        v-else-if="view === 'experiment' && activePage && activeSessionId"
+        :session-id="activeSessionId"
         :config="config"
         :initial-page="activePage"
         :initial-remaining-seconds="remainingSeconds"
         @finished="handleFinished"
       />
-      <SummaryView
+      <MonitorView
         v-else-if="view === 'summary' && summary"
         :summary="summary"
         @done="handleSummaryDone"
@@ -195,18 +213,18 @@ function openMonitorWindow(): void {
     <div
       v-if="showGuideModal && view === 'setup' && !isMonitorRoute"
       class="guide-modal-backdrop"
-      @click.self="showGuideModal = false"
+      @click.self="closeGuideModal"
     >
       <div class="guide-modal card" role="dialog" aria-modal="true" aria-label="TCIPA 答题规则与示例">
         <div class="guide-modal-head">
-          <h2>TCIPA 答题规则与示例</h2>
-          <button class="btn btn-sm" type="button" @click="showGuideModal = false">
+          <h2>TCIPA 答题指引与仿真试做</h2>
+          <button class="btn btn-sm" type="button" @click="closeGuideModal">
             关闭 (Esc)
           </button>
         </div>
         <div class="guide-modal-body">
           <RuleGuidePanel
-            :config="config"
+            :config="previewConfig ?? config"
             :rule-image-url="meta?.rule_image_url ?? '/assets/figures/rule.png'"
             :enable-keyboard-practice="true"
           />

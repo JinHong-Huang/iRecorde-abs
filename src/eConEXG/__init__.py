@@ -16,4 +16,8 @@ from .iFocus import iFocus
 from .DFocus import DFocus
 from .eConAlpha import eConAlpha
 from .iSensysS import iSense as iSensysS
-from .iSensysC import iSense as iSensysC
+
+try:
+    from .iSensysC import iSense as iSensysC
+except (ImportError, RuntimeError):
+    iSensysC = None  # type: ignore[assignment]

@@ -170,7 +170,12 @@ jobs:
 
           python3 -m pip install --upgrade pip
           python3 -m pip install ".[bdf,usb,wifi]" -r web_app/backend/requirements.txt pyinstaller
-          python3 -m pip install ".[lsl]" || echo "Warning: optional lsl extra unavailable on arm64; continuing without it."
+          if python3 -m pip install ".[lsl]" && python3 -c "import pylsl"; then
+            echo "pylsl with liblsl is ready on arm64."
+          else
+            echo "Warning: optional pylsl/liblsl unavailable on arm64; removing unusable pylsl and continuing without LSL."
+            python3 -m pip uninstall -y pylsl || true
+          fi
           python3 -c "import pyedflib, pyedflib._extensions._pyedflib as ext; from eConEXG.utils.bdfWrapper import bdfSaverIRecorder; print('pyedflib OK:', pyedflib.__version__, ext.__file__)"
 
           python3 -m PyInstaller --noconfirm --clean --distpath dist_out --workpath build_out web_app/packaging/econexg_web.spec

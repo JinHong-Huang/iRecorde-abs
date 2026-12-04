@@ -4,7 +4,7 @@ import csv
 import json
 import re
 import sys
-from datetime import date
+from datetime import date, datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -18,7 +18,8 @@ if str(TCIPA_WEB_ROOT) not in sys.path:
     sys.path.insert(0, str(TCIPA_WEB_ROOT))
 
 from backend.core.hurst import HurstState, fit_l1  # noqa: E402
-from backend.core.models import RowRule, SessionConfig, TriggerConfig  # noqa: E402
+from backend.core.models import Participant, RowRule, SessionConfig, TriggerConfig  # noqa: E402
+from backend.core.storage import LocalSessionWriter  # noqa: E402
 from backend.core.tcipa_logic import (  # noqa: E402
     chinese_identity_attributes,
     generate_simulator_sequence,
@@ -261,6 +262,10 @@ def test_tcipa_web_session_lifecycle_and_files(tmp_path: Path) -> None:
                 assert trials_file.is_file()
                 assert compat_file.is_file()
                 assert meta_file.is_file()
+                assert trials_file.parent.parent == data_dir / "P999_测试员"
+                assert re.fullmatch(r"\d{4}-\d{2}-\d{2}_\d{2}h", trials_file.parent.name)
+                assert compat_file.parent == trials_file.parent
+                assert meta_file.parent == trials_file.parent
 
                 with trials_file.open("r", encoding="utf-8") as f:
                     rows = list(csv.DictReader(f))
@@ -271,9 +276,24 @@ def test_tcipa_web_session_lifecycle_and_files(tmp_path: Path) -> None:
 
                 meta_json = json.loads(meta_file.read_text(encoding="utf-8"))
                 assert meta_json["status"] == "completed"
+                assert meta_json["participant_folder"] == "P999_测试员"
+                assert meta_json["hour_folder"] == trials_file.parent.name
 
-                r_dl = client.get(f"/api/files/{trials_file.name}")
+                expected_rel_folder = f"P999_测试员/{trials_file.parent.name}"
+                r_files = client.get("/api/files")
+                assert r_files.status_code == 200
+                listed = r_files.json()["files"]
+                assert any(
+                    item["name"] == summary["files"]["trials"]
+                    and item["folder"] == expected_rel_folder
+                    for item in listed
+                )
+
+                r_dl = client.get(f"/api/files/{summary['files']['trials']}")
                 assert r_dl.status_code == 200
+
+                r_trav = client.get("/api/files/..%2Fconfig.ini")
+                assert r_trav.status_code == 404
 
                 import time as _time
 
@@ -294,5 +314,176 @@ def test_tcipa_web_session_lifecycle_and_files(tmp_path: Path) -> None:
                 assert shutdown_called is True
     finally:
         set_shutdown_hook(None)
+        manager.reset_to_idle()
+        manager.set_paths(config_file=prev_cfg, data_dir=prev_data)
+
+
+def test_multi_participant_concurrent_sessions_and_monitor(tmp_path: Path) -> None:
+    prev_cfg = manager._config_file
+    prev_data = manager._data_dir
+    cfg_path = tmp_path / "config.ini"
+    data_dir = tmp_path / "data"
+    manager.set_paths(config_file=cfg_path, data_dir=data_dir)
+    manager.reset_config()
+    manager.reset_to_idle()
+
+    try:
+        with TestClient(app) as client:
+            r_a = client.post(
+                "/api/session/start",
+                json={
+                    "participant": {
+                        "identity_type": "学生证",
+                        "participant_id": "MULTI-A",
+                        "name": "张三",
+                        "age": 21,
+                        "gender": "男",
+                        "infection_history": "否",
+                        "vision": "正常",
+                    }
+                },
+            )
+            assert r_a.status_code == 200
+            sid_a = r_a.json()["session_id"]
+
+            r_b = client.post(
+                "/api/session/start",
+                json={
+                    "participant": {
+                        "identity_type": "学生证",
+                        "participant_id": "MULTI-B",
+                        "name": "李四",
+                        "age": 23,
+                        "gender": "女",
+                        "infection_history": "否",
+                        "vision": "正常",
+                    }
+                },
+            )
+            assert r_b.status_code == 200
+            sid_b = r_b.json()["session_id"]
+            assert sid_a != sid_b
+
+            assert client.post("/api/session/begin", json={"session_id": sid_a}).status_code == 200
+            assert client.post("/api/session/begin", json={"session_id": sid_b}).status_code == 200
+
+            # Interleave responses: A does 3 trials, B does 1 trial
+            for rt in (0.41, 0.45, 0.39):
+                r_ra = client.post(
+                    "/api/session/respond",
+                    json={"session_id": sid_a, "decision": "I", "rt_seconds": rt},
+                )
+                assert r_ra.status_code == 200
+
+            r_rb = client.post(
+                "/api/session/respond",
+                json={"session_id": sid_b, "decision": "N", "rt_seconds": 0.52},
+            )
+            assert r_rb.status_code == 200
+            assert r_rb.json()["order"] == 1
+
+            board = client.get("/api/session/state").json()
+            assert board["active_count"] == 2
+            assert board["total_sessions"] == 2
+            by_id = {item["session_id"]: item for item in board["sessions"]}
+            assert by_id[sid_a]["participant"]["name"] == "张三"
+            assert by_id[sid_a]["stats"]["total_trials"] == 3
+            assert by_id[sid_b]["participant"]["name"] == "李四"
+            assert by_id[sid_b]["stats"]["total_trials"] == 1
+
+            # Active session cannot be removed directly
+            assert client.delete(f"/api/monitor/sessions/{sid_b}").status_code == 400
+
+            # Complete A while B remains active
+            r_comp_a = client.post("/api/session/complete", json={"session_id": sid_a})
+            assert r_comp_a.status_code == 200
+            assert r_comp_a.json()["total_trials"] == 3
+            assert (data_dir / r_comp_a.json()["files"]["trials"]).is_file()
+
+            board2 = client.get("/api/session/state").json()
+            assert board2["active_count"] == 1
+            assert board2["finished_count"] == 1
+            # Active session B should be sorted ahead of finished session A
+            assert board2["sessions"][0]["session_id"] == sid_b
+            assert board2["sessions"][1]["session_id"] == sid_a
+            assert board2["sessions"][1]["summary"]["files"]["trials"]
+
+            # B continues and completes cleanly
+            r_rb2 = client.post(
+                "/api/session/respond",
+                json={"session_id": sid_b, "decision": "Y", "rt_seconds": 0.48},
+            )
+            assert r_rb2.status_code == 200
+            assert r_rb2.json()["order"] == 2
+
+            r_comp_b = client.post("/api/session/complete", json={"session_id": sid_b})
+            assert r_comp_b.status_code == 200
+            assert r_comp_b.json()["total_trials"] == 2
+            a_trials_path = data_dir / r_comp_a.json()["files"]["trials"]
+            b_trials_path = data_dir / r_comp_b.json()["files"]["trials"]
+            assert a_trials_path.parent.parent == data_dir / "MULTI-A_张三"
+            assert b_trials_path.parent.parent == data_dir / "MULTI-B_李四"
+            assert re.fullmatch(r"\d{4}-\d{2}-\d{2}_\d{2}h", a_trials_path.parent.name)
+
+            # Same participant A runs a second session in the same hour -> coexists without overwrite
+            r_a2 = client.post(
+                "/api/session/start",
+                json={
+                    "participant": {
+                        "identity_type": "学生证",
+                        "participant_id": "MULTI-A",
+                        "name": "张三",
+                        "age": 21,
+                        "gender": "男",
+                        "infection_history": "否",
+                        "vision": "正常",
+                    }
+                },
+            )
+            assert r_a2.status_code == 200
+            sid_a2 = r_a2.json()["session_id"]
+            assert client.post("/api/session/begin", json={"session_id": sid_a2}).status_code == 200
+            r_comp_a2 = client.post("/api/session/complete", json={"session_id": sid_a2})
+            assert r_comp_a2.status_code == 200
+            a2_trials_path = data_dir / r_comp_a2.json()["files"]["trials"]
+            assert a2_trials_path.parent.parent == data_dir / "MULTI-A_张三"
+            assert a2_trials_path != a_trials_path
+            assert len(list((data_dir / "MULTI-A_张三").rglob("*"))) >= 7  # hour dir + 6 files
+            assert len([p for p in (data_dir / "MULTI-A_张三").rglob("*") if p.is_file()]) == 6
+            assert len([p for p in (data_dir / "MULTI-B_李四").rglob("*") if p.is_file()]) == 3
+
+            # Verify different hours create separate hourly buckets under the same participant
+            p_same = Participant(participant_id="MULTI-A", name="张三", age=21, gender="男")
+            w_09 = LocalSessionWriter(
+                data_dir,
+                p_same,
+                {"config": SessionConfig().to_dict()},
+                created_at=datetime(2026, 12, 4, 9, 15, 0, tzinfo=timezone.utc),
+            )
+            w_16 = LocalSessionWriter(
+                data_dir,
+                p_same,
+                {"config": SessionConfig().to_dict()},
+                created_at=datetime(2026, 12, 4, 16, 40, 0, tzinfo=timezone.utc),
+            )
+            w_09.close()
+            w_16.close()
+            assert w_09.trials_path.parent == data_dir / "MULTI-A_张三" / "2026-12-04_09h"
+            assert w_16.trials_path.parent == data_dir / "MULTI-A_张三" / "2026-12-04_16h"
+            assert (
+                client.get(f"/api/files/{w_09._metadata['files']['trials']}").status_code
+                == 200
+            )
+
+            # Delete A individually, then clear remaining finished sessions
+            r_del_a = client.delete(f"/api/monitor/sessions/{sid_a}")
+            assert r_del_a.status_code == 200
+            assert r_del_a.json()["total_sessions"] == 2
+
+            r_clear = client.post("/api/monitor/sessions/clear")
+            assert r_clear.status_code == 200
+            assert r_clear.json()["total_sessions"] == 0
+            assert r_clear.json()["state"] == "idle"
+    finally:
         manager.reset_to_idle()
         manager.set_paths(config_file=prev_cfg, data_dir=prev_data)

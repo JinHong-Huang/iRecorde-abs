@@ -16,10 +16,11 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{
-  (e: 'started', payload: { participant: ParticipantForm; config: SessionConfig }): void
+  (e: 'started', payload: { sessionId: string; participant: ParticipantForm; config: SessionConfig }): void
   (e: 'configSaved', cfg: SessionConfig): void
   (e: 'triggerUpdated', st: TriggerStatus): void
   (e: 'openMonitor'): void
+  (e: 'openGuide', cfg: SessionConfig): void
 }>()
 
 const participant = ref<ParticipantForm>({
@@ -162,8 +163,12 @@ async function handleStart(): Promise<void> {
       const st = await api.triggerConnect(config.value.trigger)
       emit('triggerUpdated', st)
     }
-    await api.startSession(participant.value, config.value)
-    emit('started', { participant: participant.value, config: config.value })
+    const startedSnap = await api.startSession(participant.value, config.value)
+    emit('started', {
+      sessionId: startedSnap.session_id,
+      participant: participant.value,
+      config: config.value,
+    })
   } catch (err) {
     errorMsg.value = (err as Error).message
   } finally {
@@ -178,6 +183,24 @@ onMounted(() => {
 
 <template>
   <div class="setup-shell">
+    <div class="flow-banner card">
+      <div class="flow-steps">
+        <span class="flow-title">主试流程</span>
+        <span class="flow-step"><strong>①</strong> 填写被试与实验参数</span>
+        <span class="flow-arrow">→</span>
+        <span class="flow-step"><strong>②</strong> 连接硬件打标（可选）</span>
+        <span class="flow-arrow">→</span>
+        <span class="flow-step"><strong>③</strong> 给被试讲解规则并开始</span>
+      </div>
+      <button
+        class="btn btn-sm flow-btn"
+        type="button"
+        @click="emit('openGuide', config)"
+      >
+        预览 3 步答题指引
+      </button>
+    </div>
+
     <div v-if="errorMsg" class="alert-err">{{ errorMsg }}</div>
 
     <div class="setup-grid">
@@ -482,6 +505,55 @@ onMounted(() => {
   max-width: 1260px;
   margin: 0 auto;
   padding: 20px;
+}
+
+.flow-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 11px 16px;
+  margin-bottom: 16px;
+  background: #f8fafc;
+}
+
+.flow-steps {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--text-sub);
+}
+
+.flow-title {
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: #dbeafe;
+  color: #1e40af;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.flow-step strong {
+  color: var(--primary);
+}
+
+.flow-arrow {
+  color: #94a3b8;
+  font-weight: 700;
+}
+
+.flow-btn {
+  background: #eff6ff;
+  border-color: #93c5fd;
+  color: #1d4ed8;
+  font-weight: 600;
+}
+
+.flow-btn:hover {
+  background: #dbeafe;
 }
 
 .alert-err {

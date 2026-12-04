@@ -17,6 +17,13 @@ LAUNCHER = REPO_ROOT / "web_app" / "backend" / "launcher.py"
 CURR_OS = platform.system()
 PY_TAG = f"cp{sys.version_info.major}{sys.version_info.minor}"
 
+try:
+    import pylsl  # noqa: F401
+
+    _HAS_PYLSL = True
+except Exception:
+    _HAS_PYLSL = False
+
 if not (STATIC_DIR / "index.html").is_file():
     raise FileNotFoundError(
         f"Vue frontend build not found at {STATIC_DIR}. "
@@ -42,6 +49,11 @@ def _is_allowed_binary(src_path: str, target_os: str = CURR_OS, py_tag: str = PY
 
 def _is_allowed_submodule(mod_name: str, target_os: str = CURR_OS) -> bool:
     if mod_name == "eConEXG.iSensysS.transform":
+        return False
+    if not _HAS_PYLSL and (
+        mod_name.startswith("eConEXG.iSensysC")
+        or mod_name == "eConEXG.utils.lslWrapper"
+    ):
         return False
     if target_os != "Windows" and (
         mod_name.startswith("eConEXG.iRecorder.physical_interface.bluetooth")
@@ -128,6 +140,8 @@ if CURR_OS == "Darwin":
     _collect_pkgs.extend(["objc", "Foundation"])
 
 for pkg in _collect_pkgs:
+    if pkg == "pylsl" and not _HAS_PYLSL:
+        continue
     if importlib.util.find_spec(pkg) is None:
         if pkg == "pylsl":
             continue

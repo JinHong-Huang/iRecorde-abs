@@ -117,6 +117,7 @@ export interface DecisionBreakdown {
 }
 
 export interface SummaryPayload {
+  session_id?: string
   status: string
   participant: ParticipantForm | null
   total_trials: number
@@ -131,14 +132,46 @@ export interface SummaryPayload {
   files: Record<string, string>
 }
 
-export interface MonitorSnapshot {
-  type: 'monitor'
+export interface SessionMonitorItem {
+  session_id: string
   state: 'idle' | 'instructions' | 'active' | 'completed' | 'aborted'
+  created_at: string
+  updated_at: string
+  client_ip: string
   participant: ParticipantForm | null
   config: SessionConfig
   page_number: number
   active_index: number
   remaining_seconds: number
+  elapsed_seconds: number
+  stats: {
+    total_trials: number
+    correct_count: number
+    accuracy_pct: number
+    mean_rt_seconds: number
+    per_decision: Record<Decision, DecisionBreakdown>
+  }
+  hurst: HurstSnapshot
+  trigger: TriggerStatus
+  summary: SummaryPayload | null
+}
+
+export interface MonitorSnapshot {
+  type: 'monitor'
+  state: 'idle' | 'instructions' | 'active' | 'completed' | 'aborted'
+  session_id: string | null
+  active_session_id: string | null
+  active_count: number
+  instructions_count: number
+  finished_count: number
+  total_sessions: number
+  sessions: SessionMonitorItem[]
+  participant: ParticipantForm | null
+  config: SessionConfig
+  page_number: number
+  active_index: number
+  remaining_seconds: number
+  elapsed_seconds: number
   stats: {
     total_trials: number
     correct_count: number
@@ -220,26 +253,34 @@ export const api = {
     }),
   sessionState: () => req<MonitorSnapshot>('/api/session/state'),
   startSession: (participant: ParticipantForm, config?: SessionConfig) =>
-    req<MonitorSnapshot>('/api/session/start', {
+    req<SessionMonitorItem>('/api/session/start', {
       method: 'POST',
       body: JSON.stringify({ participant, config }),
     }),
-  beginSession: () =>
+  beginSession: (session_id?: string | null) =>
     req<{
+      session_id: string
       state: string
       config: SessionConfig
       participant: ParticipantForm | null
       page: PagePayload
       remaining_seconds: number
       trigger_event: TriggerEvent | null
-    }>('/api/session/begin', { method: 'POST' }),
-  markPresented: (page_number: number, index: number) =>
-    req<{ trigger_event: TriggerEvent | null; state: string }>('/api/session/presented', {
+    }>('/api/session/begin', {
       method: 'POST',
-      body: JSON.stringify({ page_number, index }),
+      body: JSON.stringify({ session_id: session_id ?? null }),
     }),
-  respond: (decision: Decision, rt_seconds: number, wall_time?: string) =>
+  markPresented: (page_number: number, index: number, session_id?: string | null) =>
+    req<{ session_id?: string; trigger_event: TriggerEvent | null; state: string }>(
+      '/api/session/presented',
+      {
+        method: 'POST',
+        body: JSON.stringify({ page_number, index, session_id: session_id ?? null }),
+      },
+    ),
+  respond: (decision: Decision, rt_seconds: number, wall_time?: string, session_id?: string | null) =>
     req<{
+      session_id?: string
       finished: boolean
       state: string
       page_changed?: boolean
@@ -254,11 +295,31 @@ export const api = {
       trigger_event?: TriggerEvent | null
     }>('/api/session/respond', {
       method: 'POST',
-      body: JSON.stringify({ decision, rt_seconds, wall_time }),
+      body: JSON.stringify({ decision, rt_seconds, wall_time, session_id: session_id ?? null }),
     }),
-  abortSession: () => req<SummaryPayload>('/api/session/abort', { method: 'POST' }),
-  completeSession: () => req<SummaryPayload>('/api/session/complete', { method: 'POST' }),
-  resetSession: () => req<MonitorSnapshot>('/api/session/reset', { method: 'POST' }),
+  abortSession: (session_id?: string | null) =>
+    req<SummaryPayload>('/api/session/abort', {
+      method: 'POST',
+      body: JSON.stringify({ session_id: session_id ?? null }),
+    }),
+  completeSession: (session_id?: string | null) =>
+    req<SummaryPayload>('/api/session/complete', {
+      method: 'POST',
+      body: JSON.stringify({ session_id: session_id ?? null }),
+    }),
+  resetSession: (session_id?: string | null) =>
+    req<MonitorSnapshot>('/api/session/reset', {
+      method: 'POST',
+      body: JSON.stringify({ session_id: session_id ?? null }),
+    }),
+  removeMonitorSession: (session_id: string) =>
+    req<MonitorSnapshot>(`/api/monitor/sessions/${encodeURIComponent(session_id)}`, {
+      method: 'DELETE',
+    }),
+  clearFinishedMonitorSessions: () =>
+    req<MonitorSnapshot>('/api/monitor/sessions/clear', {
+      method: 'POST',
+    }),
   listFiles: () => req<{ files: { name: string; size: number; mtime: string }[] }>('/api/files'),
 }
 

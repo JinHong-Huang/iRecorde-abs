@@ -229,6 +229,10 @@ class ISensysCAdapter(BaseDeviceAdapter):
     def scan(cls, subtype: Optional[str] = None) -> list[dict[str, str]]:
         from eConEXG import iSensysC
 
+        if iSensysC is None:
+            raise RuntimeError(
+                "iSensysC requires pylsl and the native liblsl library, which is unavailable on this platform."
+            )
         devs = iSensysC.find_devs() or []
         return [{"id": str(name), "label": str(name)} for name in devs]
 
@@ -240,6 +244,10 @@ class ISensysCAdapter(BaseDeviceAdapter):
     ) -> dict[str, Any]:
         from eConEXG import iSensysC
 
+        if iSensysC is None:
+            raise RuntimeError(
+                "iSensysC requires pylsl and the native liblsl library, which is unavailable on this platform."
+            )
         if not target:
             found = iSensysC.find_devs() or []
             if not found:

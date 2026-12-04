@@ -8,7 +8,7 @@ import uuid
 from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Optional
 
 from .models import Participant, SessionSummary, TrialRecord
 
@@ -31,6 +31,20 @@ def safe_filename_part(value: object, fallback: str = "unknown") -> str:
     if text.upper() in RESERVED_FILENAME_NAMES:
         text = f"_{text}"
     return text[:80]
+
+
+def participant_folder_name(participant: Participant) -> str:
+    """Return a stable, filesystem-safe directory name grouping one participant's sessions."""
+    safe_id = safe_filename_part(participant.participant_id, "anonymous")
+    safe_name = safe_filename_part(participant.name, "anonymous")
+    if safe_name == safe_id or safe_name == "anonymous":
+        return safe_id
+    return f"{safe_id}_{safe_name}"[:100]
+
+
+def hour_bucket_folder_name(dt: datetime) -> str:
+    """Return a sortable hourly bucket folder name such as 2026-12-04_15h."""
+    return dt.strftime("%Y-%m-%d_%Hh")
 
 
 class LocalSessionWriter:
@@ -69,9 +83,13 @@ class LocalSessionWriter:
         directory: Path,
         participant: Participant,
         metadata: dict[str, Any],
+        created_at: Optional[datetime] = None,
     ) -> None:
-        directory.mkdir(parents=True, exist_ok=True)
-        now = datetime.now().astimezone()
+        now = created_at if created_at is not None else datetime.now().astimezone()
+        folder_name = participant_folder_name(participant)
+        hour_folder = hour_bucket_folder_name(now)
+        session_dir = directory / folder_name / hour_folder
+        session_dir.mkdir(parents=True, exist_ok=True)
         milliseconds = f"{now.microsecond // 1000:03d}"
         stamp = f"{now.strftime('%Y%m%d-%H%M%S')}-{milliseconds}"
         legacy_stamp = f"{now.strftime('%Y-%m-%d-%H-%M-%S')}-{milliseconds}"
@@ -90,19 +108,24 @@ class LocalSessionWriter:
             f"{legacy_stamp}-{symbol_type}-{safe_name.replace('-', '_')}-"
             f"{safe_id.replace('-', '_')}-{safe_age}fignum{figure_count}-{session_id[:8]}"
         )
-        self.trials_path = directory / f"{normalized_base}-trials.csv"
-        self.compatibility_path = directory / f"{legacy_base}.csv"
-        self.metadata_path = directory / f"{normalized_base}-metadata.json"
+        self.participant_dir_name = folder_name
+        self.hour_dir_name = hour_folder
+        rel_dir = f"{folder_name}/{hour_folder}"
+        self.trials_path = session_dir / f"{normalized_base}-trials.csv"
+        self.compatibility_path = session_dir / f"{legacy_base}.csv"
+        self.metadata_path = session_dir / f"{normalized_base}-metadata.json"
 
         self._metadata: dict[str, Any] = {
             "schema_version": 3,
             "session_id": session_id,
+            "participant_folder": folder_name,
+            "hour_folder": hour_folder,
             "participant": asdict(participant),
             **metadata,
             "files": {
-                "trials": self.trials_path.name,
-                "compatibility_csv": self.compatibility_path.name,
-                "metadata": self.metadata_path.name,
+                "trials": f"{rel_dir}/{self.trials_path.name}",
+                "compatibility_csv": f"{rel_dir}/{self.compatibility_path.name}",
+                "metadata": f"{rel_dir}/{self.metadata_path.name}",
             },
             "status": "running",
         }

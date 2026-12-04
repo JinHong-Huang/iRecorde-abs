@@ -130,8 +130,8 @@ jobs:
           assert summary["total_trials"] == 1
 
           data_dir = pathlib.Path(os.environ["SMOKE_DIR"]) / "data"
-          assert list(data_dir.glob("*.csv")), "Expected CSV output in data dir"
-          assert list(data_dir.glob("*.json")), "Expected JSON output in data dir"
+          assert list(data_dir.rglob("*.csv")), "Expected CSV output in data dir"
+          assert list(data_dir.rglob("*.json")), "Expected JSON output in data dir"
 
           api("/api/system/shutdown", "POST")
           PY
@@ -250,8 +250,8 @@ jobs:
           assert summary["total_trials"] == 1
 
           data_dir = pathlib.Path(os.environ["SMOKE_DIR"]) / "data"
-          assert list(data_dir.glob("*.csv")), "Expected CSV output in data dir"
-          assert list(data_dir.glob("*.json")), "Expected JSON output in data dir"
+          assert list(data_dir.rglob("*.csv")), "Expected CSV output in data dir"
+          assert list(data_dir.rglob("*.json")), "Expected JSON output in data dir"
 
           api("/api/system/shutdown", "POST")
           PY
@@ -357,8 +357,8 @@ jobs:
             $summary = Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:18998/api/session/complete" -TimeoutSec 5
             if ($summary.total_trials -ne 1) { throw "Unexpected summary total_trials" }
 
-            if (-not (Get-ChildItem -Path $dataDir -Filter "*.csv")) { throw "Expected CSV output in $dataDir" }
-            if (-not (Get-ChildItem -Path $dataDir -Filter "*.json")) { throw "Expected JSON output in $dataDir" }
+            if (-not (Get-ChildItem -Path $dataDir -Recurse -Filter "*.csv")) { throw "Expected CSV output in $dataDir" }
+            if (-not (Get-ChildItem -Path $dataDir -Recurse -Filter "*.json")) { throw "Expected JSON output in $dataDir" }
 
             Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:18998/api/system/shutdown" -TimeoutSec 2 | Out-Null
             $proc.WaitForExit(10000) | Out-Null
