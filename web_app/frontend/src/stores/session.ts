@@ -11,6 +11,8 @@ import {
   type FilterConfig,
   type FilterMode,
   type HealthInfo,
+  type ImpedanceChannelStatus,
+  type ImpedanceTelemetry,
   type MontagePreset,
   type ScanItem,
   type SessionStatus,
@@ -186,6 +188,137 @@ export const useSessionStore = defineStore('session', () => {
   const triggerPorts = ref<ScanItem[]>([])
   const scanResults = ref<ScanItem[]>([])
   const impedanceValues = ref<(number | null)[]>([])
+
+  function createEmptyImpedance(): ImpedanceTelemetry {
+    return {
+      values: [],
+      prevValues: [],
+      statuses: [],
+      hasFrame: false,
+      isFresh: false,
+      pollSeq: 0,
+      frameSeq: 0,
+      pollIntervalMs: 500,
+      expectedRefreshMs: 2000,
+      staleThresholdMs: 6000,
+      startedMs: null,
+      lastFrameMs: null,
+      lastMessageMs: null,
+      stoppedAtMs: null,
+      detectedCount: 0,
+      openCount: 0,
+      pendingCount: 0,
+      totalCount: 0,
+    }
+  }
+
+  const impedance = ref<ImpedanceTelemetry>(createEmptyImpedance())
+
+  function resetImpedance(starting = false): void {
+    impedanceValues.value = []
+    const base = createEmptyImpedance()
+    if (starting) {
+      base.startedMs = Date.now()
+      base.totalCount = status.value.channels.length
+      base.pendingCount = status.value.channels.length
+    }
+    impedance.value = base
+  }
+
+  function applyImpedanceMessage(msg: Record<string, unknown>): void {
+    const rawValues = Array.isArray(msg.values) ? (msg.values as (number | null)[]) : []
+    const rawStatuses: ImpedanceChannelStatus[] = Array.isArray(msg.statuses)
+      ? (msg.statuses as ImpedanceChannelStatus[])
+      : rawValues.map((v) => (v !== null && Number.isFinite(v) ? 'ok' : 'open'))
+    const now = Date.now()
+    const prev = impedance.value
+    const hasFrame = msg.has_frame !== undefined ? Boolean(msg.has_frame) : rawValues.length > 0
+    const frameSeq =
+      typeof msg.frame_seq === 'number'
+        ? msg.frame_seq
+        : hasFrame
+          ? prev.frameSeq + 1
+          : prev.frameSeq
+    const pollSeq =
+      typeof msg.poll_seq === 'number' ? msg.poll_seq : prev.pollSeq + 1
+    const isFresh =
+      msg.is_fresh !== undefined
+        ? Boolean(msg.is_fresh)
+        : hasFrame && frameSeq > prev.frameSeq
+    const staleMs =
+      typeof msg.stale_ms === 'number' && Number.isFinite(msg.stale_ms)
+        ? Math.max(0, msg.stale_ms)
+        : 0
+    const expectedRefreshMs =
+      typeof msg.expected_refresh_ms === 'number' && msg.expected_refresh_ms > 0
+        ? msg.expected_refresh_ms
+        : prev.expectedRefreshMs
+    const staleThresholdMs =
+      typeof msg.stale_threshold_ms === 'number' && msg.stale_threshold_ms > 0
+        ? msg.stale_threshold_ms
+        : Math.max(6000, expectedRefreshMs * 3)
+    const pollIntervalMs =
+      typeof msg.poll_interval_ms === 'number' && msg.poll_interval_ms > 0
+        ? msg.poll_interval_ms
+        : prev.pollIntervalMs
+
+    const isNewHardwareFrame = hasFrame && (isFresh || frameSeq > prev.frameSeq)
+    const nextPrevValues = isNewHardwareFrame
+      ? prev.hasFrame
+        ? [...prev.values]
+        : []
+      : prev.prevValues
+
+    const nextLastFrameMs = hasFrame
+      ? isNewHardwareFrame || prev.lastFrameMs === null
+        ? now - staleMs
+        : prev.lastFrameMs
+      : null
+
+    const nextStartedMs = hasFrame
+      ? prev.startedMs ?? nextLastFrameMs
+      : prev.startedMs ?? now - staleMs
+
+    const detectedCount =
+      typeof msg.detected_count === 'number'
+        ? msg.detected_count
+        : rawStatuses.filter((s) => s === 'ok').length
+    const openCount =
+      typeof msg.open_count === 'number'
+        ? msg.open_count
+        : rawStatuses.filter((s) => s === 'open').length
+    const pendingCount =
+      typeof msg.pending_count === 'number'
+        ? msg.pending_count
+        : rawStatuses.filter((s) => s === 'pending').length
+    const totalCount =
+      typeof msg.total_count === 'number' ? msg.total_count : rawValues.length
+
+    const msgActive =
+      msg.active !== undefined ? Boolean(msg.active) : status.value.state === 'IMPEDANCE'
+
+    impedanceValues.value = rawValues
+    impedance.value = {
+      values: rawValues,
+      prevValues: nextPrevValues,
+      statuses: rawStatuses,
+      hasFrame,
+      isFresh: isNewHardwareFrame,
+      pollSeq,
+      frameSeq,
+      pollIntervalMs,
+      expectedRefreshMs,
+      staleThresholdMs,
+      startedMs: nextStartedMs,
+      lastFrameMs: nextLastFrameMs,
+      lastMessageMs: now,
+      stoppedAtMs: msgActive ? null : prev.stoppedAtMs ?? (hasFrame ? nextLastFrameMs ?? now : null),
+      detectedCount,
+      openCount,
+      pendingCount,
+      totalCount,
+    }
+  }
   const montages = ref<MontagePreset[]>([])
   const lastUsedMontages = ref<Record<string, string>>({})
   const montagesDir = ref('')
@@ -312,6 +445,7 @@ export const useSessionStore = defineStore('session', () => {
     busy.value = true
     try {
       status.value = await api.applyChannels(channels, presetId)
+      resetImpedance(false)
       await refreshMontages()
       addLog(`已应用电极布置 (${status.value.channels.length} 个启用通道)`)
     } catch (err) {
@@ -358,9 +492,22 @@ export const useSessionStore = defineStore('session', () => {
         onJson: (msg) => {
           const type = msg.type
           if (type === 'status' && msg.status) {
-            status.value = msg.status as SessionStatus
+            const prevState = status.value.state
+            const nextStatus = msg.status as SessionStatus
+            status.value = nextStatus
+            if (nextStatus.state === 'DISCONNECTED') {
+              resetImpedance(false)
+            } else if (prevState === 'IMPEDANCE' && nextStatus.state !== 'IMPEDANCE') {
+              if (impedance.value.hasFrame && impedance.value.stoppedAtMs === null) {
+                impedance.value = { ...impedance.value, stoppedAtMs: Date.now() }
+              }
+            } else if (nextStatus.state === 'IMPEDANCE') {
+              if (impedance.value.stoppedAtMs !== null) {
+                impedance.value = { ...impedance.value, stoppedAtMs: null }
+              }
+            }
           } else if (type === 'impedance' && Array.isArray(msg.values)) {
-            impedanceValues.value = msg.values as (number | null)[]
+            applyImpedanceMessage(msg)
           } else if (type === 'trigger') {
             const code = Number(msg.code ?? 0)
             const offset = Number(msg.sample_offset ?? 0)
@@ -403,7 +550,7 @@ export const useSessionStore = defineStore('session', () => {
     busy.value = true
     try {
       status.value = await api.connect(deviceKey, target, fs, subtype)
-      impedanceValues.value = []
+      resetImpedance(false)
       addLog(`已连接 ${status.value.name ?? deviceKey} (${status.value.fs} Hz, ${status.value.channels.length} ch)`)
     } catch (err) {
       addLog(`连接失败: ${(err as Error).message}`, 'error')
@@ -417,7 +564,7 @@ export const useSessionStore = defineStore('session', () => {
     busy.value = true
     try {
       status.value = await api.disconnect()
-      impedanceValues.value = []
+      resetImpedance(false)
       addLog('设备已断开')
     } catch (err) {
       addLog(`断开失败: ${(err as Error).message}`, 'error')
@@ -453,10 +600,11 @@ export const useSessionStore = defineStore('session', () => {
   async function startImpedance(): Promise<void> {
     busy.value = true
     try {
-      impedanceValues.value = []
+      resetImpedance(true)
       status.value = await api.startImpedance()
       addLog('开始阻抗检测')
     } catch (err) {
+      resetImpedance(false)
       addLog(`启动阻抗检测失败: ${(err as Error).message}`, 'error')
     } finally {
       busy.value = false
@@ -467,6 +615,11 @@ export const useSessionStore = defineStore('session', () => {
     busy.value = true
     try {
       status.value = await api.stopImpedance()
+      if (impedance.value.hasFrame) {
+        impedance.value = { ...impedance.value, stoppedAtMs: Date.now() }
+      } else {
+        resetImpedance(false)
+      }
       addLog('已停止阻抗检测')
     } catch (err) {
       addLog(`停止阻抗检测失败: ${(err as Error).message}`, 'error')
@@ -593,6 +746,7 @@ export const useSessionStore = defineStore('session', () => {
     triggerPorts,
     scanResults,
     impedanceValues,
+    impedance,
     montages,
     lastUsedMontages,
     montagesDir,

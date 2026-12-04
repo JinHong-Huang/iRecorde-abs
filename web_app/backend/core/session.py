@@ -15,6 +15,8 @@ from ..adapters.registry import get_adapter_cls
 from .signal_proc import FilterConfig, StreamFilter, compute_decimation_factor
 
 BINARY_HEADER_STRUCT = struct.Struct("<2sBBIIfd")
+IMPEDANCE_POLL_INTERVAL_SEC = 0.5
+IMPEDANCE_STALE_THRESHOLD_MS = 6000
 
 
 class StreamSubscriber:
@@ -83,6 +85,7 @@ class AcquisitionSession:
         self._actual_fs: float = 0.0
         self._last_error: Optional[str] = None
         self._last_impedance: Optional[list[Optional[float]]] = None
+        self._last_impedance_snapshot: Optional[dict[str, Any]] = None
 
         self._worker: Optional[Thread] = None
         self._stop_worker = Event()
@@ -105,6 +108,12 @@ class AcquisitionSession:
             subs = list(self._subscribers)
         for sub in subs:
             sub.push_threadsafe(item)
+
+    def last_impedance_snapshot(self) -> Optional[dict[str, Any]]:
+        with self._lock:
+            if self._last_impedance_snapshot is None:
+                return None
+            return dict(self._last_impedance_snapshot)
 
     def status(self) -> dict[str, Any]:
         with self._lock:
@@ -185,6 +194,7 @@ class AcquisitionSession:
             self._packet_drop = 0
             self._last_error = None
             self._last_impedance = None
+            self._last_impedance_snapshot = None
             self._battery = adapter.get_battery()
 
             n_ch = len(self._channels)
@@ -225,6 +235,7 @@ class AcquisitionSession:
             self._dev_name = None
             self._extra = {}
             self._last_impedance = None
+            self._last_impedance_snapshot = None
 
         if adapter is not None:
             try:
@@ -257,6 +268,11 @@ class AcquisitionSession:
         adapter.start_acquisition()
         with self._lock:
             self._state = "SIGNAL"
+            if self._last_impedance_snapshot is not None:
+                self._last_impedance_snapshot = {
+                    **self._last_impedance_snapshot,
+                    "active": False,
+                }
             self._start_worker_thread(mode="SIGNAL")
 
         status = self.status()
@@ -275,6 +291,11 @@ class AcquisitionSession:
             with self._lock:
                 if self._adapter is not None:
                     self._state = "IDLE"
+                if self._last_impedance_snapshot is not None:
+                    self._last_impedance_snapshot = {
+                        **self._last_impedance_snapshot,
+                        "active": False,
+                    }
                 self._bdf_active = False
                 self._bdf_path = None
                 self._bdf_started_at = None
@@ -297,8 +318,34 @@ class AcquisitionSession:
             self._lsl_active = False
 
         adapter.start_impedance()
+        now_ms = time.time() * 1000.0
         with self._lock:
             self._state = "IMPEDANCE"
+            n_ch = len(self._channels)
+            expected_ms = adapter.impedance_expected_interval_ms()
+            self._last_impedance = [None] * n_ch
+            self._last_impedance_snapshot = {
+                "type": "impedance",
+                "active": True,
+                "channels": list(self._channels),
+                "values": [None] * n_ch,
+                "statuses": ["pending"] * n_ch,
+                "has_frame": False,
+                "is_fresh": False,
+                "poll_seq": 0,
+                "frame_seq": 0,
+                "poll_interval_ms": int(IMPEDANCE_POLL_INTERVAL_SEC * 1000),
+                "expected_refresh_ms": expected_ms,
+                "stale_threshold_ms": max(IMPEDANCE_STALE_THRESHOLD_MS, expected_ms * 3),
+                "started_ms": now_ms,
+                "last_frame_ms": None,
+                "stale_ms": 0,
+                "detected_count": 0,
+                "open_count": 0,
+                "pending_count": n_ch,
+                "total_count": n_ch,
+                "timestamp_ms": now_ms,
+            }
             self._start_worker_thread(mode="IMPEDANCE")
 
         status = self.status()
@@ -317,6 +364,11 @@ class AcquisitionSession:
             with self._lock:
                 if self._adapter is not None:
                     self._state = "IDLE"
+                if self._last_impedance_snapshot is not None:
+                    self._last_impedance_snapshot = {
+                        **self._last_impedance_snapshot,
+                        "active": False,
+                    }
         status = self.status()
         self._broadcast({"type": "status", "status": status})
         return status
@@ -356,6 +408,8 @@ class AcquisitionSession:
             self._channel_layout = normalized
             self._channels = [s["label"] for s in normalized if s["enabled"]]
             self._active_preset_id = preset_id
+            self._last_impedance = None
+            self._last_impedance_snapshot = None
             n_ch = len(self._channels)
             self._decim_factor = compute_decimation_factor(self._fs, n_ch)
             self._display_fs = self._fs / float(self._decim_factor)
@@ -491,6 +545,11 @@ class AcquisitionSession:
                 with self._lock:
                     self._last_error = str(exc)
                     self._state = "IDLE"
+                    if self._last_impedance_snapshot is not None:
+                        self._last_impedance_snapshot = {
+                            **self._last_impedance_snapshot,
+                            "active": False,
+                        }
                 self._broadcast({"type": "error", "message": str(exc)})
                 self._broadcast({"type": "status", "status": self.status()})
                 break
@@ -569,6 +628,21 @@ class AcquisitionSession:
                 last_meta = now
 
     def _impedance_loop(self) -> None:
+        with self._lock:
+            init_channels = list(self._channels)
+            init_snap = self._last_impedance_snapshot
+        started_ms = (
+            float(init_snap["started_ms"])
+            if init_snap and init_snap.get("started_ms") is not None
+            else time.time() * 1000.0
+        )
+        poll_seq = 0
+        frame_seq = 0
+        has_frame = False
+        last_frame_ms: Optional[float] = None
+        last_values: list[Optional[float]] = [None] * len(init_channels)
+        last_statuses: list[str] = ["pending"] * len(init_channels)
+
         while not self._stop_worker.is_set():
             with self._lock:
                 adapter = self._adapter
@@ -576,27 +650,83 @@ class AcquisitionSession:
             if adapter is None:
                 break
 
+            n_ch = len(channels)
+            if len(last_values) != n_ch:
+                last_values = [None] * n_ch
+                last_statuses = ["pending"] * n_ch
+                has_frame = False
+                last_frame_ms = None
+
             try:
-                values = adapter.read_impedance()
+                reading = adapter.read_impedance_snapshot()
                 bat = adapter.get_battery()
             except Exception as exc:
                 with self._lock:
                     self._last_error = str(exc)
                     self._state = "IDLE"
+                    if self._last_impedance_snapshot is not None:
+                        self._last_impedance_snapshot = {
+                            **self._last_impedance_snapshot,
+                            "active": False,
+                        }
                 self._broadcast({"type": "error", "message": str(exc)})
                 self._broadcast({"type": "status", "status": self.status()})
                 break
 
-            if values is not None:
-                with self._lock:
-                    self._last_impedance = values
-                    self._battery = bat
-                self._broadcast(
-                    {
-                        "type": "impedance",
-                        "channels": channels,
-                        "values": values,
-                        "timestamp_ms": time.time() * 1000.0,
-                    }
-                )
-            self._stop_worker.wait(0.8)
+            now_ms = time.time() * 1000.0
+            poll_seq += 1
+            is_fresh = False
+
+            if reading.values is not None:
+                raw_vals = list(reading.values[:n_ch])
+                raw_stats = list(reading.statuses[:n_ch])
+                while len(raw_vals) < n_ch:
+                    raw_vals.append(None)
+                while len(raw_stats) < n_ch:
+                    raw_stats.append("open")
+                last_values = raw_vals
+                last_statuses = raw_stats
+                if reading.is_fresh or not has_frame:
+                    has_frame = True
+                    frame_seq += 1
+                    last_frame_ms = now_ms
+                    is_fresh = True
+
+            detected_count = sum(1 for st in last_statuses if st == "ok")
+            open_count = sum(1 for st in last_statuses if st == "open")
+            pending_count = sum(1 for st in last_statuses if st == "pending")
+            expected_ms = max(250, int(reading.expected_refresh_ms))
+            stale_threshold_ms = max(IMPEDANCE_STALE_THRESHOLD_MS, expected_ms * 3)
+            if has_frame and last_frame_ms is not None:
+                stale_ms = int(round(max(0.0, now_ms - last_frame_ms)))
+            else:
+                stale_ms = int(round(max(0.0, now_ms - started_ms)))
+
+            payload: dict[str, Any] = {
+                "type": "impedance",
+                "active": True,
+                "channels": channels,
+                "values": list(last_values),
+                "statuses": list(last_statuses),
+                "has_frame": has_frame,
+                "is_fresh": is_fresh,
+                "poll_seq": poll_seq,
+                "frame_seq": frame_seq,
+                "poll_interval_ms": int(IMPEDANCE_POLL_INTERVAL_SEC * 1000),
+                "expected_refresh_ms": expected_ms,
+                "stale_threshold_ms": stale_threshold_ms,
+                "started_ms": started_ms,
+                "last_frame_ms": last_frame_ms,
+                "stale_ms": stale_ms,
+                "detected_count": detected_count,
+                "open_count": open_count,
+                "pending_count": pending_count,
+                "total_count": n_ch,
+                "timestamp_ms": now_ms,
+            }
+            with self._lock:
+                self._last_impedance = list(last_values)
+                self._last_impedance_snapshot = payload
+                self._battery = bat
+            self._broadcast(payload)
+            self._stop_worker.wait(IMPEDANCE_POLL_INTERVAL_SEC)

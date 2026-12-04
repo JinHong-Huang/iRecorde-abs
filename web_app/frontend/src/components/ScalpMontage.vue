@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import type { ChannelSlot } from '../api/client'
+import type { ChannelSlot, ImpedanceChannelStatus } from '../api/client'
 import {
   LOBE_LABELS,
   findElectrodeCoord,
@@ -20,6 +20,13 @@ const props = withDefaults(
     slots: ChannelSlot[]
     activeHwIndex?: number | null
     impedanceValues?: (number | null)[]
+    impedanceStatuses?: ImpedanceChannelStatus[]
+    impedanceActive?: boolean
+    impedanceStale?: boolean
+    impedanceWaiting?: boolean
+    impedanceFlashing?: boolean
+    impedanceBadgeText?: string
+    impedanceBadgeTone?: 'live' | 'waiting' | 'warn' | 'error' | 'idle'
     showGuides?: boolean
     showLobes?: boolean
   }>(),
@@ -27,6 +34,13 @@ const props = withDefaults(
     system: '10-10',
     activeHwIndex: null,
     impedanceValues: () => [],
+    impedanceStatuses: () => [],
+    impedanceActive: false,
+    impedanceStale: false,
+    impedanceWaiting: false,
+    impedanceFlashing: false,
+    impedanceBadgeText: '',
+    impedanceBadgeTone: 'idle',
     showGuides: true,
     showLobes: false,
   },
@@ -39,11 +53,14 @@ const emit = defineEmits<{
 }>()
 
 const svgRef = ref<SVGSVGElement | null>(null)
+type ScalpImpLevel = 'good' | 'warn' | 'bad' | 'open' | 'pending' | 'idle'
+
 const hovered = ref<{
   name: string
   coord: ElectrodeCoord
   slot: ChannelSlot | null
   impOhm: number | null
+  impLevel?: ScalpImpLevel
 } | null>(null)
 
 // Map normalized electrode name -> assigned ChannelSlot
@@ -82,7 +99,7 @@ const impedanceNodes = computed(() => {
     slot: ChannelSlot
     coord: ElectrodeCoord
     ohm: number | null
-    level: 'good' | 'warn' | 'bad' | 'unknown'
+    level: ScalpImpLevel
     kohmText: string
   }[] = []
   enabledSlots.forEach((slot, enabledIdx) => {
@@ -90,14 +107,25 @@ const impedanceNodes = computed(() => {
     if (!coord) return
     const ohm =
       enabledIdx < props.impedanceValues.length ? props.impedanceValues[enabledIdx] : null
-    let level: 'good' | 'warn' | 'bad' | 'unknown' = 'unknown'
+    const rawStatus =
+      enabledIdx < props.impedanceStatuses.length ? props.impedanceStatuses[enabledIdx] : undefined
+    let level: ScalpImpLevel = 'idle'
     let kohmText = '--'
     if (ohm !== null && Number.isFinite(ohm)) {
       const k = ohm / 1000
-      kohmText = `${k.toFixed(1)}k`
+      kohmText = k >= 1000 ? `${(k / 1000).toFixed(1)}M` : `${k.toFixed(1)}k`
       if (k < 10) level = 'good'
       else if (k < 50) level = 'warn'
       else level = 'bad'
+    } else if (rawStatus === 'pending' || props.impedanceWaiting) {
+      level = 'pending'
+      kohmText = '...'
+    } else if (rawStatus === 'open') {
+      level = 'open'
+      kohmText = '开路'
+    } else {
+      level = 'idle'
+      kohmText = '--'
     }
     list.push({ slot, coord, ohm, level, kohmText })
   })
@@ -212,13 +240,18 @@ const palette = computed(() => {
     nodeAssignedText: '#ffffff',
     nodeActiveStroke: '#f59e0b',
     impUnknown: light ? '#64748b' : '#475569',
+    impOpenFill: light ? '#334155' : '#1e293b',
+    impOpenStroke: '#ef4444',
+    impOpenSub: '#fca5a5',
+    impPendingFill: light ? '#0284c7' : '#0c4a6e',
+    impPendingStroke: '#38bdf8',
     impNodeStroke: light ? '#ffffff' : '#e2e8f0',
     selFill: light ? 'rgba(2, 132, 199, 0.14)' : 'rgba(56, 189, 248, 0.16)',
     selStroke: light ? '#0284c7' : '#38bdf8',
   }
 })
 
-function impColor(level: 'good' | 'warn' | 'bad' | 'unknown'): string {
+function impColor(level: ScalpImpLevel): string {
   switch (level) {
     case 'good':
       return '#16a34a'
@@ -226,14 +259,40 @@ function impColor(level: 'good' | 'warn' | 'bad' | 'unknown'): string {
       return '#d97706'
     case 'bad':
       return '#dc2626'
+    case 'open':
+      return palette.value.impOpenFill
+    case 'pending':
+      return palette.value.impPendingFill
     default:
       return palette.value.impUnknown
   }
+}
+
+function impStroke(level: ScalpImpLevel): string {
+  if (level === 'open') return palette.value.impOpenStroke
+  if (level === 'pending') return palette.value.impPendingStroke
+  return palette.value.impNodeStroke
+}
+
+function impHoverDescription(ohm: number | null, level?: ScalpImpLevel): string {
+  if (ohm !== null && Number.isFinite(ohm)) {
+    const k = ohm / 1000
+    const formatted = k >= 1000 ? `${(k / 1000).toFixed(2)} MΩ` : `${k.toFixed(1)} kΩ`
+    const grade = level === 'good' ? '良好' : level === 'warn' ? '一般' : '偏高'
+    return `${formatted}（已检测 · ${grade}）`
+  }
+  if (level === 'open') return '未检测到接触（电极开路/脱落）'
+  if (level === 'pending') return '等待设备返回首帧阻抗数据…'
+  return '未开始检测'
 }
 </script>
 
 <template>
   <div class="scalp-wrap">
+    <div v-if="mode === 'impedance' && impedanceBadgeText" class="scalp-badge" :class="impedanceBadgeTone">
+      <span class="scalp-badge-dot" :class="{ flashing: impedanceFlashing }" />
+      <span>{{ impedanceBadgeText }}</span>
+    </div>
     <svg
       ref="svgRef"
       viewBox="-145 -150 290 295"
@@ -380,11 +439,15 @@ function impColor(level: 'good' | 'warn' | 'bad' | 'unknown'): string {
       </g>
 
       <!-- IMPEDANCE MODE NODES -->
-      <g v-else>
+      <g v-else :class="{ 'imp-dimmed': impedanceStale || (!impedanceActive && impedanceBadgeTone === 'idle' && impedanceBadgeText !== '') }">
         <g
           v-for="item in impedanceNodes"
           :key="`${item.slot.hw_index}-${item.coord.name}`"
           class="el-node"
+          :class="{
+            'node-pending': item.level === 'pending',
+            'node-flash': impedanceFlashing && (item.level === 'good' || item.level === 'warn' || item.level === 'bad'),
+          }"
           :transform="`translate(${item.coord.x}, ${item.coord.y})`"
           @click.stop="handleNodeClick(item.coord.name)"
           @mouseenter="
@@ -393,15 +456,25 @@ function impColor(level: 'good' | 'warn' | 'bad' | 'unknown'): string {
               coord: item.coord,
               slot: item.slot,
               impOhm: item.ohm,
+              impLevel: item.level,
             }
           "
           @mouseleave="hovered = null"
         >
           <circle
+            v-if="impedanceFlashing && (item.level === 'good' || item.level === 'warn' || item.level === 'bad')"
+            :r="nodeRadius + 3.2"
+            fill="none"
+            :stroke="impColor(item.level)"
+            stroke-width="1.4"
+            opacity="0.7"
+          />
+          <circle
             :r="nodeRadius"
             :fill="impColor(item.level)"
-            :stroke="palette.impNodeStroke"
-            stroke-width="1.4"
+            :stroke="impStroke(item.level)"
+            :stroke-width="item.level === 'open' || item.level === 'pending' ? 1.7 : 1.4"
+            :stroke-dasharray="item.level === 'open' || item.level === 'pending' ? '2.8 1.8' : undefined"
           />
           <text
             y="-2"
@@ -418,8 +491,9 @@ function impColor(level: 'good' | 'warn' | 'bad' | 'unknown'): string {
             y="5.2"
             text-anchor="middle"
             dominant-baseline="central"
-            font-size="4.7"
-            fill="#f1f5f9"
+            font-size="4.6"
+            :fill="item.level === 'open' ? palette.impOpenSub : '#f1f5f9'"
+            :font-weight="item.level === 'open' ? '700' : '500'"
             style="pointer-events: none"
           >
             {{ item.kohmText }}
@@ -450,7 +524,7 @@ function impColor(level: 'good' | 'warn' | 'bad' | 'unknown'): string {
           硬件通道: <strong>CH{{ hovered.slot.hw_index + 1 }}</strong>
         </span>
         <span v-if="mode === 'impedance'">
-          阻抗: {{ hovered.impOhm !== null ? `${(hovered.impOhm / 1000).toFixed(1)} kΩ` : '未测量/断开' }}
+          阻抗: {{ impHoverDescription(hovered.impOhm, hovered.impLevel) }}
         </span>
       </template>
       <template v-else>
@@ -467,6 +541,7 @@ function impColor(level: 'good' | 'warn' | 'bad' | 'unknown'): string {
 
 <style scoped>
 .scalp-wrap {
+  position: relative;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -475,6 +550,74 @@ function impColor(level: 'good' | 'warn' | 'bad' | 'unknown'): string {
   height: 100%;
   min-height: 0;
   gap: 8px;
+}
+
+.scalp-badge {
+  position: absolute;
+  top: 4px;
+  left: 4px;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+  color: var(--text-secondary);
+}
+
+.scalp-badge.live {
+  border-color: rgba(34, 197, 94, 0.45);
+  background: rgba(34, 197, 94, 0.14);
+  color: var(--ok-text);
+}
+
+.scalp-badge.waiting {
+  border-color: rgba(56, 189, 248, 0.45);
+  background: var(--notice-info-bg);
+  color: var(--notice-info-text);
+}
+
+.scalp-badge.warn {
+  border-color: rgba(245, 158, 11, 0.45);
+  background: var(--notice-warn-bg);
+  color: var(--notice-warn-text);
+}
+
+.scalp-badge.error {
+  border-color: rgba(239, 68, 68, 0.55);
+  background: var(--notice-err-bg);
+  color: var(--notice-err-text);
+}
+
+.scalp-badge-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+  transition: transform 0.25s ease, box-shadow 0.25s ease;
+}
+
+.scalp-badge-dot.flashing {
+  transform: scale(1.35);
+  box-shadow: 0 0 0 4px rgba(34, 197, 94, 0.35);
+}
+
+.imp-dimmed {
+  opacity: 0.72;
+  transition: opacity 0.2s ease;
+}
+
+.node-pending {
+  animation: imp-wait-pulse 1.3s ease-in-out infinite;
+}
+
+@keyframes imp-wait-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.5; }
 }
 
 .scalp-svg {

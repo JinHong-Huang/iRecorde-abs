@@ -51,24 +51,48 @@ class DataChunk:
     imu: Optional[np.ndarray] = None
 
 
-def sanitize_impedance_values(values: Optional[list[Any]]) -> Optional[list[Optional[float]]]:
-    """Convert NaN/Inf impedance readings to None for JSON serialization."""
+ImpedanceChannelStatus = Literal["ok", "open", "pending"]
+
+
+@dataclass
+class ImpedanceReading:
+    values: Optional[list[Optional[float]]] = None
+    statuses: list[ImpedanceChannelStatus] = field(default_factory=list)
+    is_fresh: bool = False
+    expected_refresh_ms: int = 2000
+
+
+def classify_impedance_values(
+    values: Optional[list[Any]],
+) -> tuple[Optional[list[Optional[float]]], list[ImpedanceChannelStatus]]:
+    """Sanitize raw impedance readings (Ohm) and classify each channel as 'ok' or 'open'."""
     if values is None:
-        return None
+        return None, []
     cleaned: list[Optional[float]] = []
+    statuses: list[ImpedanceChannelStatus] = []
     for val in values:
         if val is None:
             cleaned.append(None)
+            statuses.append("open")
             continue
         try:
             num = float(val)
         except (TypeError, ValueError):
             cleaned.append(None)
+            statuses.append("open")
             continue
         if math.isnan(num) or math.isinf(num) or num < 0:
             cleaned.append(None)
+            statuses.append("open")
         else:
             cleaned.append(round(num, 2))
+            statuses.append("ok")
+    return cleaned, statuses
+
+
+def sanitize_impedance_values(values: Optional[list[Any]]) -> Optional[list[Optional[float]]]:
+    """Convert NaN/Inf impedance readings to None for JSON serialization."""
+    cleaned, _ = classify_impedance_values(values)
     return cleaned
 
 
@@ -183,6 +207,26 @@ class BaseDeviceAdapter(ABC):
 
     def read_impedance(self) -> Optional[list[Optional[float]]]:
         return None
+
+    def impedance_expected_interval_ms(self) -> int:
+        return 2000
+
+    def read_impedance_snapshot(self) -> ImpedanceReading:
+        raw = self.read_impedance()
+        if raw is None:
+            return ImpedanceReading(
+                values=None,
+                statuses=[],
+                is_fresh=False,
+                expected_refresh_ms=self.impedance_expected_interval_ms(),
+            )
+        cleaned, statuses = classify_impedance_values(raw)
+        return ImpedanceReading(
+            values=cleaned,
+            statuses=statuses,
+            is_fresh=True,
+            expected_refresh_ms=self.impedance_expected_interval_ms(),
+        )
 
     def get_battery(self) -> Optional[int]:
         return None

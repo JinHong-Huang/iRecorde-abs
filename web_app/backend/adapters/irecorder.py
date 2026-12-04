@@ -10,6 +10,8 @@ from .base import (
     BaseDeviceAdapter,
     DataChunk,
     DeviceCapability,
+    ImpedanceReading,
+    classify_impedance_values,
     make_default_layout,
     sanitize_impedance_values,
     validate_channel_layout,
@@ -26,6 +28,8 @@ class IRecorderAdapter(BaseDeviceAdapter):
         self._layout: list[dict[str, Any]] = []
         self._channels: list[str] = []
         self._lsl_enabled = False
+        self._last_imp_raw_obj: Optional[Any] = None
+        self._has_imp_frame = False
 
     @classmethod
     def capabilities(cls) -> DeviceCapability:
@@ -126,6 +130,8 @@ class IRecorderAdapter(BaseDeviceAdapter):
 
         self._dev = dev
         self._lsl_enabled = False
+        self._last_imp_raw_obj = None
+        self._has_imp_frame = False
         info = dev.get_dev_info()
         ch_map = info.get("ch_info", {})
         ordered = [str(ch_map[k]) for k in sorted(ch_map.keys())]
@@ -166,6 +172,8 @@ class IRecorderAdapter(BaseDeviceAdapter):
             finally:
                 self._dev = None
                 self._lsl_enabled = False
+                self._last_imp_raw_obj = None
+                self._has_imp_frame = False
 
     def start_acquisition(self) -> None:
         if self._dev is None:
@@ -198,12 +206,42 @@ class IRecorderAdapter(BaseDeviceAdapter):
     def start_impedance(self) -> None:
         if self._dev is None:
             raise RuntimeError("iRecorder is not connected.")
+        try:
+            pre_ref = self._dev.get_impedance()
+        except Exception:
+            pre_ref = None
         self._dev.start_acquisition_impedance()
+        self._last_imp_raw_obj = pre_ref
+        self._has_imp_frame = False
+
+    def impedance_expected_interval_ms(self) -> int:
+        return 2000
 
     def read_impedance(self) -> Optional[list[Optional[float]]]:
         if self._dev is None:
             return None
         return sanitize_impedance_values(self._dev.get_impedance())
+
+    def read_impedance_snapshot(self) -> ImpedanceReading:
+        expected = self.impedance_expected_interval_ms()
+        if self._dev is None:
+            return ImpedanceReading(expected_refresh_ms=expected)
+        raw = self._dev.get_impedance()
+        if raw is None:
+            return ImpedanceReading(expected_refresh_ms=expected)
+        is_fresh = raw is not self._last_imp_raw_obj
+        if not is_fresh and not self._has_imp_frame:
+            return ImpedanceReading(expected_refresh_ms=expected)
+        if is_fresh:
+            self._last_imp_raw_obj = raw
+            self._has_imp_frame = True
+        values, statuses = classify_impedance_values(raw)
+        return ImpedanceReading(
+            values=values,
+            statuses=statuses,
+            is_fresh=is_fresh,
+            expected_refresh_ms=expected,
+        )
 
     def get_battery(self) -> Optional[int]:
         if self._dev is None:

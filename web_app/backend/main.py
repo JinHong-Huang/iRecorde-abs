@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import socket
 import sys
 from contextlib import asynccontextmanager
@@ -27,21 +28,36 @@ def resolve_static_dir() -> Path:
     return Path(__file__).resolve().parent / "static"
 
 
+def resolve_frozen_runtime_dir() -> Path:
+    env_dir = os.environ.get("ECONEXG_DATA_DIR", "").strip()
+    if env_dir:
+        return Path(env_dir).expanduser().resolve()
+    exe_dir = Path(sys.executable).resolve().parent
+    exe_posix = exe_dir.as_posix()
+    if (
+        exe_posix.startswith(("/opt/", "/usr/"))
+        or ".app/Contents/MacOS" in exe_posix
+        or not os.access(exe_dir, os.W_OK)
+    ):
+        return Path.home() / "eConEXG-Web"
+    return exe_dir
+
+
 def resolve_recordings_dir() -> Path:
     if getattr(sys, "frozen", False):
-        return Path(sys.executable).resolve().parent / "recordings"
+        return resolve_frozen_runtime_dir() / "recordings"
     return Path(__file__).resolve().parent.parent / "recordings"
 
 
 def resolve_montages_dir() -> Path:
     if getattr(sys, "frozen", False):
-        return Path(sys.executable).resolve().parent / "montages"
+        return resolve_frozen_runtime_dir() / "montages"
     return Path(__file__).resolve().parent.parent / "montages"
 
 
 def resolve_settings_file() -> Path:
     if getattr(sys, "frozen", False):
-        return Path(sys.executable).resolve().parent / "settings.json"
+        return resolve_frozen_runtime_dir() / "settings.json"
     return Path(__file__).resolve().parent.parent / "settings.json"
 
 
@@ -476,6 +492,9 @@ async def ws_stream(websocket: WebSocket) -> None:
     sub = session.subscribe(loop)
     try:
         await websocket.send_json({"type": "status", "status": session.status()})
+        imp_snapshot = session.last_impedance_snapshot()
+        if imp_snapshot is not None:
+            await websocket.send_json(imp_snapshot)
         while True:
             item = await sub.queue.get()
             if isinstance(item, (bytes, bytearray)):

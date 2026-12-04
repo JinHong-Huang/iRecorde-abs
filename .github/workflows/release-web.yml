@@ -43,10 +43,10 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install system build and USB libraries
+      - name: Install system build, USB, and RPM packaging tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y gcc libusb-1.0-0 libusb-1.0-0-dev
+          sudo apt-get install -y gcc libusb-1.0-0 libusb-1.0-0-dev rpm
 
       - name: Compile x86_64 iSensysS transform.so
         run: |
@@ -122,16 +122,56 @@ jobs:
           wait $SERVER_PID
           rm -rf "${SMOKE_DIR}"
 
-      - name: Package Linux amd64 tarball
+      - name: Package Linux amd64 tarball, deb, and rpm
         run: |
           mkdir -p release_assets
           tar -C dist_out -czf release_assets/eConEXG-Web-linux-amd64.tar.gz eConEXG-Web
+          python scripts/build_linux_packages.py \
+            --app econexg \
+            --arch amd64 \
+            --dist-dir dist_out/eConEXG-Web \
+            --out-dir release_assets \
+            --version "${GITHUB_REF_NAME}"
+          dpkg-deb --info release_assets/eConEXG-Web-linux-amd64.deb
+          rpm -qip release_assets/eConEXG-Web-linux-amd64.rpm
 
-      - name: Upload Linux amd64 artifact
+      - name: Verify Linux amd64 deb installation (non-root runtime)
+        run: |
+          sudo dpkg -i release_assets/eConEXG-Web-linux-amd64.deb
+          test -x /usr/bin/econexg-web
+          test -f /etc/udev/rules.d/99-econexg.rules
+          /usr/bin/econexg-web --no-browser --port 18997 &
+          DEB_PID=$!
+          trap 'kill "${DEB_PID}" 2>/dev/null || true; sudo dpkg -r econexg-web || true' EXIT
+          python - <<'PY'
+          import json, time, urllib.request
+          for _ in range(40):
+              try:
+                  with urllib.request.urlopen("http://127.0.0.1:18997/api/health", timeout=2) as r:
+                      h = json.loads(r.read().decode())
+                      assert h["status"] == "ok" and h["static_ready"] is True
+                      break
+              except Exception:
+                  time.sleep(0.25)
+          else:
+              raise RuntimeError("Installed deb health check timed out")
+          req = urllib.request.Request("http://127.0.0.1:18997/api/settings/reset", method="POST")
+          with urllib.request.urlopen(req, timeout=3) as r:
+              assert r.status == 200
+          req = urllib.request.Request("http://127.0.0.1:18997/api/system/shutdown", method="POST")
+          with urllib.request.urlopen(req, timeout=3) as r:
+              assert r.status == 200
+          PY
+          wait $DEB_PID
+
+      - name: Upload Linux amd64 artifacts
         uses: actions/upload-artifact@v4
         with:
           name: release-linux-amd64
-          path: release_assets/eConEXG-Web-linux-amd64.tar.gz
+          path: |
+            release_assets/eConEXG-Web-linux-amd64.tar.gz
+            release_assets/eConEXG-Web-linux-amd64.deb
+            release_assets/eConEXG-Web-linux-amd64.rpm
 
   build-linux-arm64:
     name: Build Linux arm64 (Ubuntu 22.04+ / Debian 12+)
@@ -230,16 +270,29 @@ jobs:
           rm -rf "${SMOKE_DIR}"
           DOCKER_EOF
 
-      - name: Package Linux arm64 tarball
+      - name: Package Linux arm64 tarball, deb, and rpm
         run: |
+          sudo apt-get update
+          sudo apt-get install -y rpm
           mkdir -p release_assets
           tar -C dist_out -czf release_assets/eConEXG-Web-linux-arm64.tar.gz eConEXG-Web
+          python3 scripts/build_linux_packages.py \
+            --app econexg \
+            --arch arm64 \
+            --dist-dir dist_out/eConEXG-Web \
+            --out-dir release_assets \
+            --version "${GITHUB_REF_NAME}"
+          dpkg-deb --info release_assets/eConEXG-Web-linux-arm64.deb | grep -q "Architecture: arm64"
+          rpm -qip release_assets/eConEXG-Web-linux-arm64.rpm | grep -q "aarch64"
 
-      - name: Upload Linux arm64 artifact
+      - name: Upload Linux arm64 artifacts
         uses: actions/upload-artifact@v4
         with:
           name: release-linux-arm64
-          path: release_assets/eConEXG-Web-linux-arm64.tar.gz
+          path: |
+            release_assets/eConEXG-Web-linux-arm64.tar.gz
+            release_assets/eConEXG-Web-linux-arm64.deb
+            release_assets/eConEXG-Web-linux-arm64.rpm
 
   build-windows-amd64:
     name: Build Windows amd64
@@ -435,7 +488,11 @@ jobs:
           generate_release_notes: true
           files: |
             artifacts/eConEXG-Web-linux-amd64.tar.gz
+            artifacts/eConEXG-Web-linux-amd64.deb
+            artifacts/eConEXG-Web-linux-amd64.rpm
             artifacts/eConEXG-Web-linux-arm64.tar.gz
+            artifacts/eConEXG-Web-linux-arm64.deb
+            artifacts/eConEXG-Web-linux-arm64.rpm
             artifacts/eConEXG-Web-windows-amd64.zip
             artifacts/eConEXG-Web-macos-arm64.tar.gz
             artifacts/SHA256SUMS.txt

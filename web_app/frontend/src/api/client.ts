@@ -83,6 +83,29 @@ export interface ChannelSlot {
   enabled: boolean
 }
 
+export type ImpedanceChannelStatus = 'ok' | 'open' | 'pending'
+
+export interface ImpedanceTelemetry {
+  values: (number | null)[]
+  prevValues: (number | null)[]
+  statuses: ImpedanceChannelStatus[]
+  hasFrame: boolean
+  isFresh: boolean
+  pollSeq: number
+  frameSeq: number
+  pollIntervalMs: number
+  expectedRefreshMs: number
+  staleThresholdMs: number
+  startedMs: number | null
+  lastFrameMs: number | null
+  lastMessageMs: number | null
+  stoppedAtMs: number | null
+  detectedCount: number
+  openCount: number
+  pendingCount: number
+  totalCount: number
+}
+
 export interface MontagePreset {
   id: string
   name: string

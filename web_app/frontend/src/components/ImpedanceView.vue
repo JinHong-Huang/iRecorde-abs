@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { findElectrodeCoord } from '../data/montage1020'
 import { useSessionStore } from '../stores/session'
 import ScalpMontage from './ScalpMontage.vue'
@@ -20,6 +20,59 @@ function setViewMode(mode: 'scalp' | 'grid'): void {
   store.patchSettings({ impedance: { view_mode: mode } })
 }
 
+// 200ms local ticker to keep relative refresh age and progress bar smooth
+const nowMs = ref<number>(Date.now())
+let tickTimer: number | null = null
+let flashTimer: number | null = null
+const isFlashing = ref(false)
+
+onMounted(() => {
+  tickTimer = window.setInterval(() => {
+    nowMs.value = Date.now()
+  }, 200)
+})
+
+onUnmounted(() => {
+  if (tickTimer !== null) window.clearInterval(tickTimer)
+  if (flashTimer !== null) window.clearTimeout(flashTimer)
+})
+
+watch(
+  () => store.impedance.frameSeq,
+  (seq, prevSeq) => {
+    if (seq > 0 && seq !== prevSeq && store.isImpedance) {
+      nowMs.value = Date.now()
+      isFlashing.value = true
+      if (flashTimer !== null) window.clearTimeout(flashTimer)
+      flashTimer = window.setTimeout(() => {
+        isFlashing.value = false
+        flashTimer = null
+      }, 450)
+    }
+  },
+)
+
+function formatClock(ms: number | null): string {
+  if (ms === null || !Number.isFinite(ms)) return '--'
+  const d = new Date(ms)
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`
+}
+
+function formatAgeSec(ms: number): string {
+  const sec = Math.max(0, ms) / 1000
+  if (sec < 60) return `${sec.toFixed(1)} 秒`
+  const min = Math.floor(sec / 60)
+  const rem = Math.floor(sec % 60)
+  return `${min} 分 ${rem} 秒`
+}
+
+function formatKOhm(ohm: number): string {
+  const k = ohm / 1000
+  if (k >= 1000) return `${(k / 1000).toFixed(2)} MΩ`
+  return `${k.toFixed(1)} kΩ`
+}
+
 const enabledSlots = computed(() => {
   if (store.status.channel_layout.length > 0) {
     return store.status.channel_layout.filter((s) => s.enabled)
@@ -31,25 +84,100 @@ const enabledSlots = computed(() => {
   }))
 })
 
+const imp = computed(() => store.impedance)
+
+const elapsedSinceLastFrameMs = computed(() => {
+  if (imp.value.hasFrame && imp.value.lastFrameMs !== null) {
+    const refTime = store.isImpedance ? nowMs.value : imp.value.stoppedAtMs ?? nowMs.value
+    return Math.max(0, refTime - imp.value.lastFrameMs)
+  }
+  return null
+})
+
+const waitingElapsedMs = computed(() => {
+  if (!store.isImpedance || imp.value.hasFrame) return 0
+  const start = imp.value.startedMs ?? nowMs.value
+  return Math.max(0, nowMs.value - start)
+})
+
+const isStale = computed(() => {
+  if (!store.isImpedance) return false
+  if (!store.wsConnected) return true
+  const threshold = imp.value.staleThresholdMs
+  if (imp.value.hasFrame && elapsedSinceLastFrameMs.value !== null) {
+    return elapsedSinceLastFrameMs.value >= threshold
+  }
+  return waitingElapsedMs.value >= threshold
+})
+
+const isWaitingFirstFrame = computed(() => store.isImpedance && !imp.value.hasFrame)
+
+type ChannelCardLevel = 'good' | 'warn' | 'bad' | 'open' | 'pending' | 'idle'
+
 const items = computed(() => {
-  const vals = store.impedanceValues
+  const vals = imp.value.values
+  const prevVals = imp.value.prevValues
+  const stats = imp.value.statuses
+  const waiting = isWaitingFirstFrame.value
   return enabledSlots.value.map((slot, idx) => {
     const ohm = idx < vals.length ? vals[idx] : null
-    let level: 'good' | 'warn' | 'bad' | 'unknown' = 'unknown'
-    let label = '未测量 / 断开'
+    const prevOhm = idx < prevVals.length ? prevVals[idx] : null
+    const rawStatus = idx < stats.length ? stats[idx] : undefined
+
+    let level: ChannelCardLevel = 'idle'
+    let badge = '未开始'
+    let label = '未开始检测'
+    let deltaText = ''
+    let deltaDir: 'down' | 'up' | 'flat' | '' = ''
+    let changed = false
+
     if (ohm !== null && Number.isFinite(ohm)) {
       const kOhm = ohm / 1000
-      label = `${kOhm.toFixed(1)} kΩ`
-      if (kOhm < 10) level = 'good'
-      else if (kOhm < 50) level = 'warn'
-      else level = 'bad'
+      label = formatKOhm(ohm)
+      if (kOhm < 10) {
+        level = 'good'
+        badge = '良好'
+      } else if (kOhm < 50) {
+        level = 'warn'
+        badge = '一般'
+      } else {
+        level = 'bad'
+        badge = '偏高'
+      }
+      if (prevOhm !== null && Number.isFinite(prevOhm)) {
+        const diffK = (ohm - prevOhm) / 1000
+        if (Math.abs(diffK) >= 0.1) {
+          changed = true
+          deltaDir = diffK < 0 ? 'down' : 'up'
+          deltaText = `${diffK < 0 ? '↓' : '↑'} ${Math.abs(diffK).toFixed(1)}`
+        } else {
+          deltaDir = 'flat'
+          deltaText = '—'
+        }
+      }
+    } else if (rawStatus === 'pending' || waiting) {
+      level = 'pending'
+      badge = '等待中'
+      label = '等待首帧…'
+    } else if (rawStatus === 'open') {
+      level = 'open'
+      badge = '未接触'
+      label = '未检测到 (开路)'
+      if (prevOhm !== null && Number.isFinite(prevOhm)) {
+        changed = true
+      }
     }
+
     return {
       index: idx,
       hwIndex: slot.hw_index,
       name: slot.label,
       level,
+      badge,
       label,
+      deltaText,
+      deltaDir,
+      changed,
       isScalp: findElectrodeCoord(slot.label) !== null,
     }
   })
@@ -61,14 +189,148 @@ const summary = computed(() => {
   let good = 0
   let warn = 0
   let bad = 0
-  let unknown = 0
+  let open = 0
+  let pending = 0
+  let idle = 0
   for (const item of items.value) {
     if (item.level === 'good') good++
     else if (item.level === 'warn') warn++
     else if (item.level === 'bad') bad++
-    else unknown++
+    else if (item.level === 'open') open++
+    else if (item.level === 'pending') pending++
+    else idle++
   }
-  return { good, warn, bad, unknown }
+  const detected = good + warn + bad
+  const total = items.value.length
+  return { good, warn, bad, open, pending, idle, detected, total }
+})
+
+type BannerTone = 'live' | 'waiting' | 'warn' | 'error' | 'idle'
+
+const banner = computed<{
+  tone: BannerTone
+  pill: string
+  headline: string
+  subline: string
+  scalpBadge: string
+}>(() => {
+  const { detected, open, total } = summary.value
+  const expectedSec = (imp.value.expectedRefreshMs / 1000).toFixed(1)
+
+  if (store.isImpedance) {
+    if (!store.wsConnected) {
+      return {
+        tone: 'error',
+        pill: '连接断开',
+        headline: '实时通道已断开，阻抗数据暂停刷新',
+        subline: '正在等待 WebSocket 自动重连…',
+        scalpBadge: '连接断开 · 暂停刷新',
+      }
+    }
+    if (isStale.value) {
+      const waitMs = imp.value.hasFrame
+        ? (elapsedSinceLastFrameMs.value ?? 0)
+        : waitingElapsedMs.value
+      if (!imp.value.hasFrame) {
+        return {
+          tone: 'error',
+          pill: '首帧超时',
+          headline: `已等待 ${formatAgeSec(waitMs)} 仍未收到设备阻抗数据`,
+          subline: `后台已轮询 ${imp.value.pollSeq} 次，请检查设备供电、通信链路或重启阻抗检测`,
+          scalpBadge: `首帧超时（${formatAgeSec(waitMs)}）`,
+        }
+      }
+      return {
+        tone: 'error',
+        pill: '刷新超时',
+        headline: `已 ${formatAgeSec(waitMs)} 未收到设备新数据，当前显示为旧值`,
+        subline: `正常刷新约 ${expectedSec} 秒/次；请检查设备连接状态或电池电量`,
+        scalpBadge: `刷新超时（${formatAgeSec(waitMs)}未更新）`,
+      }
+    }
+    if (!imp.value.hasFrame) {
+      return {
+        tone: 'waiting',
+        pill: '等待首帧',
+        headline: `正在检测 · 等待设备返回首帧阻抗数据（已等待 ${formatAgeSec(waitingElapsedMs.value)}）`,
+        subline: `硬件计算窗口约需 ${expectedSec} 秒，后台已轮询 ${imp.value.pollSeq} 次`,
+        scalpBadge: `等待首帧 · ${formatAgeSec(waitingElapsedMs.value)}`,
+      }
+    }
+    if (detected === 0 && total > 0) {
+      return {
+        tone: 'warn',
+        pill: '未检测到接触',
+        headline: `设备已正常刷新，但未检测到有效电极接触（0 / ${total} 通道有效）`,
+        subline: '全部通道均处于开路状态，请检查电极帽佩戴、导电膏以及参考/接地电极连接',
+        scalpBadge: `已刷新 · 0/${total} 有效接触`,
+      }
+    }
+    return {
+      tone: 'live',
+      pill: '实时刷新中',
+      headline:
+        open > 0
+          ? `已检测到 ${detected} / ${total} 通道接触（${open} 通道未接触/开路）`
+          : `全部 ${detected} / ${total} 通道均已检测到有效接触`,
+      subline:
+        summary.value.good === total && total > 0
+          ? '所有通道阻抗均为良好 (<10 kΩ)，可以直接开始信号采集'
+          : `良好 ${summary.value.good} · 一般 ${summary.value.warn} · 偏高 ${summary.value.bad}${open > 0 ? ` · 开路 ${open}` : ''}`,
+      scalpBadge: `实时 · 已测 ${detected}/${total} · 第 ${imp.value.frameSeq} 次`,
+    }
+  }
+
+  if (imp.value.hasFrame) {
+    const snapTime = formatClock(imp.value.lastFrameMs)
+    return {
+      tone: 'idle',
+      pill: '已停止（快照）',
+      headline: `阻抗检测已停止 · 当前保留 ${snapTime} 的最后一次结果`,
+      subline: `该快照中已检测到 ${detected} / ${total} 通道${open > 0 ? `，${open} 通道开路` : ''}（共刷新 ${imp.value.frameSeq} 次）`,
+      scalpBadge: `已停止 · ${snapTime} 快照`,
+    }
+  }
+
+  return {
+    tone: 'idle',
+    pill: '未开始',
+    headline: '尚未启动阻抗检测',
+    subline: '点击右上角「开始阻抗检测」后，系统将持续监测电极接触状态并实时显示刷新进度',
+    scalpBadge: '',
+  }
+})
+
+const refreshAgeLabel = computed(() => {
+  if (store.isImpedance) {
+    if (!imp.value.hasFrame) {
+      return `尚未收到首帧（等待 ${formatAgeSec(waitingElapsedMs.value)}）`
+    }
+    const age = elapsedSinceLastFrameMs.value ?? 0
+    return `${formatAgeSec(age)}前 (${formatClock(imp.value.lastFrameMs)})`
+  }
+  if (imp.value.hasFrame && imp.value.lastFrameMs !== null) {
+    return `${formatClock(imp.value.lastFrameMs)}（已停止）`
+  }
+  return '--'
+})
+
+const refreshProgressPct = computed(() => {
+  if (!store.isImpedance) return 0
+  const elapsed = imp.value.hasFrame
+    ? (elapsedSinceLastFrameMs.value ?? 0)
+    : waitingElapsedMs.value
+  const expected = Math.max(250, imp.value.expectedRefreshMs)
+  return Math.min(100, Math.round((elapsed / expected) * 100))
+})
+
+const progressTone = computed<'normal' | 'delay' | 'stale'>(() => {
+  if (isStale.value) return 'stale'
+  const elapsed = imp.value.hasFrame
+    ? (elapsedSinceLastFrameMs.value ?? 0)
+    : waitingElapsedMs.value
+  if (elapsed > imp.value.expectedRefreshMs * 1.35) return 'delay'
+  return 'normal'
 })
 </script>
 
@@ -76,10 +338,16 @@ const summary = computed(() => {
   <div class="impedance-view">
     <div class="imp-header">
       <div class="legend">
-        <span class="dot good" /> 良好 (&lt;10 kΩ): {{ summary.good }}
-        <span class="dot warn" /> 一般 (10–50 kΩ): {{ summary.warn }}
-        <span class="dot bad" /> 偏高 (&gt;50 kΩ): {{ summary.bad }}
-        <span class="dot unknown" /> 断开/等待: {{ summary.unknown }}
+        <span class="legend-item"><span class="dot good" /> 良好 (&lt;10 kΩ): <strong>{{ summary.good }}</strong></span>
+        <span class="legend-item"><span class="dot warn" /> 一般 (10–50 kΩ): <strong>{{ summary.warn }}</strong></span>
+        <span class="legend-item"><span class="dot bad" /> 偏高 (&gt;50 kΩ): <strong>{{ summary.bad }}</strong></span>
+        <span class="legend-item"><span class="dot open" /> 未接触/开路: <strong>{{ summary.open }}</strong></span>
+        <span v-if="summary.pending > 0" class="legend-item">
+          <span class="dot pending" /> 等待首帧: <strong>{{ summary.pending }}</strong>
+        </span>
+        <span v-if="summary.idle > 0 && !store.isImpedance && !imp.hasFrame" class="legend-item">
+          <span class="dot idle" /> 未开始: <strong>{{ summary.idle }}</strong>
+        </span>
       </div>
       <div class="imp-actions">
         <div class="seg-group">
@@ -125,12 +393,67 @@ const summary = computed(() => {
       当前设备 ({{ store.status.device_key }}) 不支持硬件阻抗检测。
     </div>
     <template v-else>
+      <!-- Live Detection & Refresh Telemetry Banner -->
+      <div class="imp-status-banner" :class="[`tone-${banner.tone}`, { flashing: isFlashing }]">
+        <div class="banner-main">
+          <div class="banner-left">
+            <span class="status-pill" :class="`tone-${banner.tone}`">
+              <span
+                class="pulse-dot"
+                :class="{
+                  spinning: banner.tone === 'waiting',
+                  breathe: banner.tone === 'live' || banner.tone === 'warn',
+                  ripple: isFlashing,
+                }"
+              />
+              {{ banner.pill }}
+            </span>
+            <div class="banner-copy">
+              <div class="banner-headline">{{ banner.headline }}</div>
+              <div class="banner-subline">{{ banner.subline }}</div>
+            </div>
+          </div>
+
+          <div class="telemetry-strip mono">
+            <div class="tel-cell">
+              <span class="tel-label">上次刷新</span>
+              <span class="tel-value" :class="{ stale: isStale }">{{ refreshAgeLabel }}</span>
+            </div>
+            <div class="tel-cell">
+              <span class="tel-label">真实刷新次数</span>
+              <span class="tel-value" :class="{ 'flash-pop': isFlashing }">
+                {{ imp.frameSeq > 0 ? `第 ${imp.frameSeq} 次` : '0 次' }}
+              </span>
+            </div>
+            <div class="tel-cell">
+              <span class="tel-label">刷新周期</span>
+              <span class="tel-value">约 {{ (imp.expectedRefreshMs / 1000).toFixed(1) }} 秒/次</span>
+            </div>
+          </div>
+        </div>
+
+        <div v-if="store.isImpedance" class="refresh-bar-track" title="距离下一次硬件阻抗刷新的预期进度">
+          <div
+            class="refresh-bar-fill"
+            :class="progressTone"
+            :style="{ width: `${refreshProgressPct}%` }"
+          />
+        </div>
+      </div>
+
       <div v-if="viewMode === 'scalp'" class="scalp-stage">
         <div class="scalp-card card">
           <ScalpMontage
             mode="impedance"
             :slots="enabledSlots"
-            :impedance-values="store.impedanceValues"
+            :impedance-values="imp.values"
+            :impedance-statuses="imp.statuses"
+            :impedance-active="store.isImpedance"
+            :impedance-stale="isStale"
+            :impedance-waiting="isWaitingFirstFrame"
+            :impedance-flashing="isFlashing"
+            :impedance-badge-text="banner.scalpBadge"
+            :impedance-badge-tone="banner.tone"
             :show-guides="true"
             :show-lobes="false"
           />
@@ -142,10 +465,18 @@ const summary = computed(() => {
               v-for="item in auxItems"
               :key="item.index"
               class="imp-card"
-              :class="item.level"
+              :class="[item.level, { 'just-updated': isFlashing && item.changed, dimmed: isStale || (!store.isImpedance && imp.hasFrame) }]"
             >
-              <div class="imp-name mono">#{{ item.hwIndex + 1 }} {{ item.name }}</div>
-              <div class="imp-val mono">{{ item.label }}</div>
+              <div class="imp-card-top">
+                <span class="imp-name mono">#{{ item.hwIndex + 1 }} {{ item.name }}</span>
+                <span class="imp-tag" :class="item.level">{{ item.badge }}</span>
+              </div>
+              <div class="imp-card-bottom mono">
+                <span class="imp-val">{{ item.label }}</span>
+                <span v-if="item.deltaText" class="imp-delta" :class="item.deltaDir">
+                  {{ item.deltaText }}
+                </span>
+              </div>
             </div>
           </div>
         </div>
@@ -156,10 +487,18 @@ const summary = computed(() => {
           v-for="item in items"
           :key="item.index"
           class="imp-card"
-          :class="item.level"
+          :class="[item.level, { 'just-updated': isFlashing && item.changed, dimmed: isStale || (!store.isImpedance && imp.hasFrame) }]"
         >
-          <div class="imp-name mono">#{{ item.hwIndex + 1 }} {{ item.name }}</div>
-          <div class="imp-val mono">{{ item.label }}</div>
+          <div class="imp-card-top">
+            <span class="imp-name mono">#{{ item.hwIndex + 1 }} {{ item.name }}</span>
+            <span class="imp-tag" :class="item.level">{{ item.badge }}</span>
+          </div>
+          <div class="imp-card-bottom mono">
+            <span class="imp-val">{{ item.label }}</span>
+            <span v-if="item.deltaText" class="imp-delta" :class="item.deltaDir">
+              {{ item.deltaText }}
+            </span>
+          </div>
         </div>
       </div>
     </template>
@@ -173,7 +512,7 @@ const summary = computed(() => {
   flex-direction: column;
   padding: 14px;
   overflow: auto;
-  gap: 12px;
+  gap: 10px;
 }
 
 .imp-header {
@@ -209,17 +548,230 @@ const summary = computed(() => {
   color: var(--text-secondary);
 }
 
+.legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
 .dot {
   display: inline-block;
   width: 9px;
   height: 9px;
   border-radius: 50%;
-  margin-right: 2px;
 }
 .dot.good { background: var(--success); }
 .dot.warn { background: var(--warning); }
 .dot.bad { background: var(--danger); }
-.dot.unknown { background: var(--text-muted); }
+.dot.open {
+  background: transparent;
+  border: 1.5px dashed var(--danger);
+}
+.dot.pending {
+  background: transparent;
+  border: 1.5px dashed var(--accent);
+}
+.dot.idle { background: var(--text-muted); }
+
+/* Status Banner */
+.imp-status-banner {
+  position: relative;
+  overflow: hidden;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg-panel);
+  transition: border-color 0.25s ease, box-shadow 0.25s ease;
+}
+
+.imp-status-banner.tone-live {
+  border-color: rgba(34, 197, 94, 0.42);
+  background: linear-gradient(90deg, rgba(34, 197, 94, 0.08), var(--bg-panel) 55%);
+}
+
+.imp-status-banner.tone-live.flashing {
+  border-color: rgba(34, 197, 94, 0.85);
+  box-shadow: 0 0 0 1px rgba(34, 197, 94, 0.28);
+}
+
+.imp-status-banner.tone-waiting {
+  border-color: rgba(56, 189, 248, 0.45);
+  background: linear-gradient(90deg, var(--notice-info-bg), var(--bg-panel) 55%);
+}
+
+.imp-status-banner.tone-warn {
+  border-color: rgba(245, 158, 11, 0.5);
+  background: linear-gradient(90deg, var(--notice-warn-bg), var(--bg-panel) 55%);
+}
+
+.imp-status-banner.tone-warn.flashing {
+  border-color: rgba(245, 158, 11, 0.9);
+  box-shadow: 0 0 0 1px rgba(245, 158, 11, 0.3);
+}
+
+.imp-status-banner.tone-error {
+  border-color: rgba(239, 68, 68, 0.6);
+  background: linear-gradient(90deg, var(--notice-err-bg), var(--bg-panel) 55%);
+}
+
+.banner-main {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+}
+
+.banner-left {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 240px;
+  flex: 1;
+}
+
+.status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
+  background: var(--pill-off-bg);
+  color: var(--text-secondary);
+}
+
+.status-pill.tone-live {
+  background: var(--pill-signal-bg);
+  color: var(--ok-text);
+}
+
+.status-pill.tone-waiting {
+  background: var(--pill-idle-bg);
+  color: var(--info-text);
+}
+
+.status-pill.tone-warn {
+  background: var(--pill-imp-bg);
+  color: var(--warn-text);
+}
+
+.status-pill.tone-error {
+  background: var(--notice-err-bg);
+  color: var(--err-text);
+}
+
+.pulse-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: currentColor;
+  flex-shrink: 0;
+}
+
+.pulse-dot.breathe {
+  animation: dot-breathe 1.8s ease-in-out infinite;
+}
+
+.pulse-dot.ripple {
+  box-shadow: 0 0 0 5px rgba(34, 197, 94, 0.35);
+  transition: box-shadow 0.3s ease;
+}
+
+.pulse-dot.spinning {
+  background: transparent;
+  border: 2px solid currentColor;
+  border-top-color: transparent;
+  animation: dot-spin 0.9s linear infinite;
+}
+
+@keyframes dot-breathe {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.45; transform: scale(0.82); }
+}
+
+@keyframes dot-spin {
+  to { transform: rotate(360deg); }
+}
+
+.banner-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.banner-headline {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.banner-subline {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.telemetry-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 14px;
+  padding-left: 12px;
+  border-left: 1px solid var(--border);
+}
+
+.tel-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.tel-label {
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+
+.tel-value {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+  transition: color 0.2s ease;
+}
+
+.tel-value.stale {
+  color: var(--err-text);
+}
+
+.tel-value.flash-pop {
+  color: var(--ok-text);
+}
+
+.refresh-bar-track {
+  width: 100%;
+  height: 3px;
+  background: var(--bg-elevated);
+}
+
+.refresh-bar-fill {
+  height: 100%;
+  transition: width 0.2s linear, background-color 0.2s ease;
+}
+
+.refresh-bar-fill.normal {
+  background: var(--success);
+}
+
+.refresh-bar-fill.delay {
+  background: var(--warning);
+}
+
+.refresh-bar-fill.stale {
+  background: var(--danger);
+}
 
 .scalp-stage {
   flex: 1;
@@ -235,7 +787,7 @@ const summary = computed(() => {
 }
 
 .aux-card {
-  width: 240px;
+  width: 260px;
   flex-shrink: 0;
   overflow-y: auto;
 }
@@ -248,18 +800,23 @@ const summary = computed(() => {
 
 .imp-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(130px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(168px, 1fr));
   gap: 10px;
 }
 
 .imp-card {
-  padding: 10px;
+  padding: 10px 11px;
   border-radius: 8px;
   border: 1px solid var(--border);
   background: var(--bg-panel);
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 6px;
+  transition: border-color 0.25s ease, box-shadow 0.25s ease, opacity 0.2s ease;
+}
+
+.imp-card.dimmed {
+  opacity: 0.72;
 }
 
 .imp-card.good {
@@ -277,14 +834,127 @@ const summary = computed(() => {
   background: rgba(239, 68, 68, 0.1);
 }
 
+.imp-card.open {
+  border: 1px dashed rgba(239, 68, 68, 0.65);
+  background: rgba(239, 68, 68, 0.05);
+}
+
+.imp-card.pending {
+  border: 1px dashed rgba(56, 189, 248, 0.55);
+  background: var(--notice-info-bg);
+  animation: card-wait-pulse 1.4s ease-in-out infinite;
+}
+
+.imp-card.idle {
+  border-color: var(--border);
+  background: var(--bg-panel);
+}
+
+.imp-card.just-updated {
+  box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.35);
+}
+
+@keyframes card-wait-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.6; }
+}
+
+.imp-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
 .imp-name {
   font-weight: 600;
   font-size: 13px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.imp-tag {
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 999px;
+  white-space: nowrap;
+  flex-shrink: 0;
+  background: var(--pill-off-bg);
+  color: var(--text-muted);
+}
+
+.imp-tag.good {
+  background: var(--pill-signal-bg);
+  color: var(--ok-text);
+}
+
+.imp-tag.warn {
+  background: var(--pill-imp-bg);
+  color: var(--warn-text);
+}
+
+.imp-tag.bad {
+  background: var(--notice-err-bg);
+  color: var(--err-text);
+}
+
+.imp-tag.open {
+  background: var(--notice-err-bg);
+  color: var(--err-text);
+}
+
+.imp-tag.pending {
+  background: var(--pill-idle-bg);
+  color: var(--info-text);
+}
+
+.imp-card-bottom {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
 }
 
 .imp-val {
-  font-size: 12px;
-  color: var(--text-secondary);
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.imp-card.open .imp-val {
+  color: var(--err-text);
+  font-size: 11.5px;
+}
+
+.imp-card.pending .imp-val {
+  color: var(--info-text);
+  font-size: 11.5px;
+}
+
+.imp-card.idle .imp-val {
+  color: var(--text-muted);
+  font-weight: 500;
+  font-size: 11.5px;
+}
+
+.imp-delta {
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.imp-delta.down {
+  color: var(--ok-text);
+}
+
+.imp-delta.up {
+  color: var(--err-text);
+}
+
+.imp-delta.flat {
+  color: var(--text-muted);
 }
 
 .empty-tip {

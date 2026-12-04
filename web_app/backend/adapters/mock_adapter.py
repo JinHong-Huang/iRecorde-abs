@@ -10,6 +10,8 @@ from .base import (
     BaseDeviceAdapter,
     DataChunk,
     DeviceCapability,
+    ImpedanceReading,
+    classify_impedance_values,
     make_default_layout,
     sanitize_impedance_values,
     validate_channel_layout,
@@ -58,6 +60,9 @@ class MockAdapter(BaseDeviceAdapter):
         self._bdf_path: Optional[str] = None
         self._lsl_sender = None
         self._lsl_enabled = False
+        self._imp_last_gen: float = 0.0
+        self._imp_cached_values: Optional[list[Optional[float]]] = None
+        self._imp_cached_statuses: list[Any] = []
 
     @classmethod
     def capabilities(cls) -> DeviceCapability:
@@ -106,6 +111,9 @@ class MockAdapter(BaseDeviceAdapter):
         self._connected = True
         self._acquiring = False
         self._impedance_mode = False
+        self._imp_last_gen = 0.0
+        self._imp_cached_values = None
+        self._imp_cached_statuses = []
         self._sample_cursor = 0
         return {
             "name": target or "SIM-001",
@@ -136,6 +144,9 @@ class MockAdapter(BaseDeviceAdapter):
         self.set_lsl(False)
         self._acquiring = False
         self._impedance_mode = False
+        self._imp_last_gen = 0.0
+        self._imp_cached_values = None
+        self._imp_cached_statuses = []
         self._connected = False
 
     def start_acquisition(self) -> None:
@@ -210,10 +221,14 @@ class MockAdapter(BaseDeviceAdapter):
             raise RuntimeError("Mock device not connected.")
         self._acquiring = False
         self._impedance_mode = True
+        self._imp_last_gen = 0.0
+        self._imp_cached_values = None
+        self._imp_cached_statuses = []
 
-    def read_impedance(self) -> Optional[list[Optional[float]]]:
-        if not self._impedance_mode:
-            return None
+    def impedance_expected_interval_ms(self) -> int:
+        return 1000
+
+    def _generate_mock_impedance(self) -> list[Optional[float]]:
         n_ch = len(self._active_hw_indices)
         vals: list[Optional[float]] = []
         for idx, hw_i in enumerate(self._active_hw_indices):
@@ -221,9 +236,37 @@ class MockAdapter(BaseDeviceAdapter):
                 vals.append(math.nan)
                 continue
             base = 4200.0 + (hw_i % 6) * 6500.0
-            jitter = float(self._rng.uniform(-450.0, 450.0))
+            jitter = float(self._rng.uniform(-900.0, 900.0))
             vals.append(max(500.0, base + jitter))
-        return sanitize_impedance_values(vals)
+        return vals
+
+    def read_impedance(self) -> Optional[list[Optional[float]]]:
+        if not self._impedance_mode:
+            return None
+        return sanitize_impedance_values(self._generate_mock_impedance())
+
+    def read_impedance_snapshot(self) -> ImpedanceReading:
+        expected = self.impedance_expected_interval_ms()
+        if not self._impedance_mode:
+            return ImpedanceReading(expected_refresh_ms=expected)
+        now = time.perf_counter()
+        if self._imp_cached_values is None or (now - self._imp_last_gen) >= (expected / 1000.0):
+            values, statuses = classify_impedance_values(self._generate_mock_impedance())
+            self._imp_cached_values = values
+            self._imp_cached_statuses = statuses
+            self._imp_last_gen = now
+            return ImpedanceReading(
+                values=list(values) if values is not None else None,
+                statuses=list(statuses),
+                is_fresh=True,
+                expected_refresh_ms=expected,
+            )
+        return ImpedanceReading(
+            values=list(self._imp_cached_values),
+            statuses=list(self._imp_cached_statuses),
+            is_fresh=False,
+            expected_refresh_ms=expected,
+        )
 
     def get_battery(self) -> Optional[int]:
         return 92 if self._connected else None

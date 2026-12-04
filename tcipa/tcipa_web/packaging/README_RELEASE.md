@@ -9,17 +9,31 @@
 2. 程序会自动查找空闲端口（默认从 `18090` 起）并打开默认浏览器进入实验设置页。
 3. 实验结果（`.csv` 与 `.json`）按被试和小时自动分目录保存至程序同级 `data/<编号>_<姓名>/<YYYY-MM-DD_HHh>/`（如 `data/P001_张三/2026-12-04_15h/`），配置文件 `config.ini` 保存在程序同级目录中。
 
-### Linux (amd64 / arm64, Ubuntu 22.04+ / Debian 12+)
-1. 如需通过串口直连硬件 TriggerBox（`wireless` / `wired` 模式），首次运行前建议先配置串口权限（仅需一次）：
-   ```bash
-   chmod +x TCIPA-Web install_udev_rules.sh
-   sudo ./install_udev_rules.sh
-   ```
-   > 重新登录或重新插拔 TriggerBox 后串口权限生效。
-2. 启动程序：
-   ```bash
-   ./TCIPA-Web
-   ```
+### Linux (amd64 / arm64, Ubuntu 22.04+ / Debian 12+ / Fedora / Rocky / openEuler / Kylin)
+- **方式一：系统安装包（推荐，自动配置 `tcipa-web` 命令、桌面图标与 TriggerBox 串口 udev 权限）**
+  - **Debian / Ubuntu / UOS / 麒麟（`.deb`）**：
+    ```bash
+    sudo apt install ./TCIPA-Web-linux-amd64.deb   # ARM64 请换为 linux-arm64.deb
+    tcipa-web
+    ```
+  - **Fedora / RHEL / Rocky / openEuler / 银河麒麟（`.rpm`）**：
+    ```bash
+    sudo dnf install ./TCIPA-Web-linux-amd64.rpm   # 或 sudo rpm -Uvh ...（ARM64 请换为 linux-arm64.rpm）
+    tcipa-web
+    ```
+  > 安装后程序位于 `/opt/tcipa-web/`，配置与实验数据默认保存至 `~/TCIPA-Web/data/<编号>_<姓名>/<YYYY-MM-DD_HHh>/`（也可通过 `--data-dir` 自定义）。
+
+- **方式二：免安装便携压缩包（`.tar.gz`）**
+  1. 如需通过串口直连硬件 TriggerBox（`wireless` / `wired` 模式），首次运行前建议先配置串口权限（仅需一次）：
+     ```bash
+     chmod +x TCIPA-Web install_udev_rules.sh
+     sudo ./install_udev_rules.sh
+     ```
+     > 重新登录或重新插拔 TriggerBox 后串口权限生效。
+  2. 启动程序：
+     ```bash
+     ./TCIPA-Web
+     ```
 
 ## 双屏监控与实验操作
 - 点击右上角 **「打开副屏监控 (/monitor)」**（或直接访问 `http://127.0.0.1:<port>/monitor`）可在另一块显示器实时查看试次进度、正确率、反应时、Hurst 指数及 Trigger 发送日志。

@@ -8,6 +8,8 @@ from .base import (
     BaseDeviceAdapter,
     DataChunk,
     DeviceCapability,
+    ImpedanceReading,
+    classify_impedance_values,
     make_default_layout,
     sanitize_impedance_values,
     validate_channel_layout,
@@ -29,6 +31,8 @@ class ISensysSAdapter(BaseDeviceAdapter):
         self._channels = list(self._default_channels)
         self._bdf_writer = None
         self._lsl_enabled = False
+        self._last_imp_raw_obj: Optional[Any] = None
+        self._has_imp_frame = False
 
     @classmethod
     def capabilities(cls) -> DeviceCapability:
@@ -66,6 +70,8 @@ class ISensysSAdapter(BaseDeviceAdapter):
         self._dev = dev
         self._fs = fs
         self._lsl_enabled = False
+        self._last_imp_raw_obj = None
+        self._has_imp_frame = False
         default_layout = make_default_layout(self._default_channels)
         self._layout = [dict(s) for s in default_layout]
         self._active_hw_indices = list(range(self._max_channels))
@@ -102,6 +108,8 @@ class ISensysSAdapter(BaseDeviceAdapter):
             finally:
                 self._dev = None
                 self._lsl_enabled = False
+                self._last_imp_raw_obj = None
+                self._has_imp_frame = False
 
     def start_acquisition(self) -> None:
         if self._dev is None:
@@ -138,7 +146,16 @@ class ISensysSAdapter(BaseDeviceAdapter):
     def start_impedance(self) -> None:
         if self._dev is None:
             raise RuntimeError("iSensysS is not connected.")
+        try:
+            pre_ref = self._dev.get_impedance()
+        except Exception:
+            pre_ref = None
         self._dev.start_acquisition_impedance()
+        self._last_imp_raw_obj = pre_ref
+        self._has_imp_frame = False
+
+    def impedance_expected_interval_ms(self) -> int:
+        return 2000
 
     def read_impedance(self) -> Optional[list[Optional[float]]]:
         if self._dev is None:
@@ -148,6 +165,28 @@ class ISensysSAdapter(BaseDeviceAdapter):
             return None
         selected = [raw[idx] if idx < len(raw) else None for idx in self._active_hw_indices]
         return sanitize_impedance_values(selected)
+
+    def read_impedance_snapshot(self) -> ImpedanceReading:
+        expected = self.impedance_expected_interval_ms()
+        if self._dev is None:
+            return ImpedanceReading(expected_refresh_ms=expected)
+        raw = self._dev.get_impedance()
+        if raw is None:
+            return ImpedanceReading(expected_refresh_ms=expected)
+        is_fresh = raw is not self._last_imp_raw_obj
+        if not is_fresh and not self._has_imp_frame:
+            return ImpedanceReading(expected_refresh_ms=expected)
+        if is_fresh:
+            self._last_imp_raw_obj = raw
+            self._has_imp_frame = True
+        selected = [raw[idx] if idx < len(raw) else None for idx in self._active_hw_indices]
+        values, statuses = classify_impedance_values(selected)
+        return ImpedanceReading(
+            values=values,
+            statuses=statuses,
+            is_fresh=is_fresh,
+            expected_refresh_ms=expected,
+        )
 
     def get_battery(self) -> Optional[int]:
         if self._dev is None:
@@ -346,6 +385,9 @@ class ISensysCAdapter(BaseDeviceAdapter):
             raise RuntimeError("iSensysC is not connected.")
         self._dev.start_acquisition_impedance()
 
+    def impedance_expected_interval_ms(self) -> int:
+        return 2000
+
     def read_impedance(self) -> Optional[list[Optional[float]]]:
         if self._dev is None:
             return None
@@ -354,6 +396,22 @@ class ISensysCAdapter(BaseDeviceAdapter):
             return None
         selected = [raw[idx] if idx < len(raw) else None for idx in self._active_hw_indices]
         return sanitize_impedance_values(selected)
+
+    def read_impedance_snapshot(self) -> ImpedanceReading:
+        expected = self.impedance_expected_interval_ms()
+        if self._dev is None:
+            return ImpedanceReading(expected_refresh_ms=expected)
+        raw = self._dev.get_impedance()
+        if raw is None:
+            return ImpedanceReading(expected_refresh_ms=expected)
+        selected = [raw[idx] if idx < len(raw) else None for idx in self._active_hw_indices]
+        values, statuses = classify_impedance_values(selected)
+        return ImpedanceReading(
+            values=values,
+            statuses=statuses,
+            is_fresh=True,
+            expected_refresh_ms=expected,
+        )
 
     def get_battery(self) -> Optional[int]:
         if self._dev is None:

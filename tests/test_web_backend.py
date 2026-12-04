@@ -320,6 +320,37 @@ def test_mock_session_and_ws_binary_stream() -> None:
                             break
                 assert imp_msg is not None
                 assert len(imp_msg["values"]) == 8
+                assert len(imp_msg["statuses"]) == 8
+                assert imp_msg["has_frame"] is True
+                assert imp_msg["is_fresh"] is True
+                assert imp_msg["frame_seq"] >= 1
+                assert imp_msg["poll_seq"] >= 1
+                assert imp_msg["active"] is True
+                assert imp_msg["detected_count"] == 7
+                assert imp_msg["open_count"] == 1
+                assert imp_msg["pending_count"] == 0
+                assert imp_msg["total_count"] == 8
+                assert imp_msg["expected_refresh_ms"] == 1000
+                assert imp_msg["stale_threshold_ms"] >= 6000
+                assert imp_msg["statuses"][-1] == "open"
+                assert imp_msg["values"][-1] is None
+
+                r_imp_stop = client.post("/api/session/impedance/stop")
+                assert r_imp_stop.status_code == 200
+                assert r_imp_stop.json()["state"] == "IDLE"
+                snap = session.last_impedance_snapshot()
+                assert snap is not None
+                assert snap["active"] is False
+                assert snap["has_frame"] is True
+
+            # Verify a newly connected WS client receives the stopped impedance snapshot
+            with client.websocket_connect("/ws/stream") as ws2:
+                first_msg = ws2.receive_json()
+                assert first_msg["type"] == "status"
+                second_msg = ws2.receive_json()
+                assert second_msg["type"] == "impedance"
+                assert second_msg["active"] is False
+                assert second_msg["has_frame"] is True
 
             r_disc = client.post("/api/session/disconnect")
             assert r_disc.status_code == 200
@@ -465,3 +496,113 @@ def test_settings_persistence(tmp_path: Path) -> None:
     finally:
         settings_store.set_settings_file(prev_file)
         sync_session_filter_from_settings()
+
+
+def test_linux_deb_rpm_packaging_script_and_opt_fallback(
+    tmp_path: Path, monkeypatch
+) -> None:
+    import importlib.util
+    import sys
+
+    script_path = Path(__file__).resolve().parent.parent / "scripts" / "build_linux_packages.py"
+    spec = importlib.util.spec_from_file_location("build_linux_packages", script_path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["build_linux_packages"] = mod
+    spec.loader.exec_module(mod)
+
+    assert mod.normalize_version("v0.1.145") == "0.1.145"
+    assert mod.normalize_version("tcipa-v1.2.3") == "1.2.3"
+    assert mod.normalize_version("refs/tags/v2.0") == "2.0"
+    assert mod.normalize_version("main") == "1.0.0"
+
+    for app_key in ("econexg", "tcipa"):
+        meta = mod.APP_META[app_key]
+        fake_dist = tmp_path / f"dist_{app_key}"
+        fake_dist.mkdir()
+        (fake_dist / meta.binary_name).write_bytes(b"#!/bin/sh\necho ok\n")
+        stage = mod.stage_filesystem(meta, fake_dist, tmp_path / f"stage_{app_key}")
+        assert (stage / "opt" / meta.pkg_name / meta.binary_name).is_file()
+        assert (stage / "usr" / "bin" / meta.pkg_name).is_file()
+        assert (stage / "usr" / "share" / "applications" / f"{meta.pkg_name}.desktop").is_file()
+        assert (stage / "etc" / "udev" / "rules.d" / meta.udev_filename).is_file()
+
+        for arch, expected_rpm in (("amd64", "x86_64"), ("arm64", "aarch64")):
+            ctrl = mod.render_deb_control(meta, "0.1.145", arch, 1024)
+            assert f"Package: {meta.pkg_name}" in ctrl
+            assert f"Architecture: {arch}" in ctrl
+            rpm_spec = mod.render_rpm_spec(meta, "0.1.145", expected_rpm, stage)
+            assert "AutoReqProv:    no" in rpm_spec
+            assert "%global __os_install_post %{nil}" in rpm_spec
+            assert f"ExclusiveArch:  {expected_rpm}" in rpm_spec
+
+    # Verify /opt/ frozen executable falls back to user home directory
+    from web_app.backend import main as econ_main
+
+    monkeypatch.delenv("ECONEXG_DATA_DIR", raising=False)
+    monkeypatch.setattr(sys, "executable", "/opt/econexg-web/eConEXG-Web")
+    assert econ_main.resolve_frozen_runtime_dir() == Path.home() / "eConEXG-Web"
+
+
+def test_impedance_classification_and_freshness_detection() -> None:
+    import math
+    from web_app.backend.adapters.base import classify_impedance_values
+    from web_app.backend.adapters.irecorder import IRecorderAdapter
+
+    cleaned, statuses = classify_impedance_values([5400.123, math.inf, math.nan, -10.0, None, 0.0])
+    assert cleaned == [5400.12, None, None, None, None, 0.0]
+    assert statuses == ["ok", "open", "open", "open", "open", "ok"]
+
+    class _FakeIRecorderDev:
+        def __init__(self) -> None:
+            self.imp: list[float] | None = None
+
+        def start_acquisition_impedance(self) -> None:
+            pass
+
+        def get_impedance(self) -> list[float] | None:
+            return self.imp
+
+    adapter = IRecorderAdapter()
+    fake = _FakeIRecorderDev()
+    adapter._dev = fake  # type: ignore[assignment]
+
+    # Before first frame arrives: waiting (values=None, is_fresh=False)
+    adapter.start_impedance()
+    r0 = adapter.read_impedance_snapshot()
+    assert r0.values is None
+    assert r0.is_fresh is False
+    assert r0.expected_refresh_ms == 2000
+
+    # First hardware frame arrives -> is_fresh=True
+    frame1 = [6200.0, math.inf]
+    fake.imp = frame1
+    r1 = adapter.read_impedance_snapshot()
+    assert r1.values == [6200.0, None]
+    assert r1.statuses == ["ok", "open"]
+    assert r1.is_fresh is True
+
+    # Polling again while hardware still returns cached list object -> is_fresh=False
+    r2 = adapter.read_impedance_snapshot()
+    assert r2.values == [6200.0, None]
+    assert r2.is_fresh is False
+
+    # Hardware computes next 2s window (brand new list object) -> is_fresh=True
+    frame2 = [4800.0, 12300.0]
+    fake.imp = frame2
+    r3 = adapter.read_impedance_snapshot()
+    assert r3.values == [4800.0, 12300.0]
+    assert r3.statuses == ["ok", "ok"]
+    assert r3.is_fresh is True
+
+    # Restarting impedance while driver still holds frame2 ignores stale buffer until new frame arrives
+    adapter.start_impedance()
+    r_stale = adapter.read_impedance_snapshot()
+    assert r_stale.values is None
+    assert r_stale.is_fresh is False
+
+    frame3 = [4100.0, 9900.0]
+    fake.imp = frame3
+    r4 = adapter.read_impedance_snapshot()
+    assert r4.values == [4100.0, 9900.0]
+    assert r4.is_fresh is True

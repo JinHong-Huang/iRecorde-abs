@@ -1,13 +1,30 @@
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
 
 IS_FROZEN = bool(getattr(sys, "frozen", False))
 
+
+def resolve_frozen_runtime_dir() -> Path:
+    env_dir = os.environ.get("TCIPA_DATA_DIR", "").strip()
+    if env_dir:
+        return Path(env_dir).expanduser().resolve()
+    exe_dir = Path(sys.executable).resolve().parent
+    exe_posix = exe_dir.as_posix()
+    if (
+        exe_posix.startswith(("/opt/", "/usr/"))
+        or ".app/Contents/MacOS" in exe_posix
+        or not os.access(exe_dir, os.W_OK)
+    ):
+        return Path.home() / "TCIPA-Web"
+    return exe_dir
+
+
 if IS_FROZEN:
     BUNDLE_DIR = Path(getattr(sys, "_MEIPASS", Path(sys.executable).resolve().parent))
-    APP_ROOT = Path(sys.executable).resolve().parent
+    APP_ROOT = resolve_frozen_runtime_dir()
 else:
     APP_ROOT = Path(__file__).resolve().parents[2]
     BUNDLE_DIR = APP_ROOT
