@@ -39,6 +39,8 @@ const DEFAULT_UI_SETTINGS: UserSettings = {
     window_sec: 5,
     scale_uv: 100,
     page_size: 16,
+    sweep_mode: 'sweep',
+    line_width: 'normal',
     filter: { ...DEFAULT_FILTER, channel_overrides: {} },
   },
   device: {

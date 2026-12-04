@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import shutil
 import socket
 import sys
 from contextlib import asynccontextmanager
@@ -28,37 +29,116 @@ def resolve_static_dir() -> Path:
     return Path(__file__).resolve().parent / "static"
 
 
+def _is_dir_writable(directory: Path) -> bool:
+    try:
+        if not directory.is_dir():
+            return False
+        probe = directory / f".econexg_write_probe_{os.getpid()}"
+        probe.write_text("", encoding="utf-8")
+        probe.unlink()
+        return True
+    except OSError:
+        return False
+
+
+def _find_macos_app_bundle(path: Path) -> Optional[Path]:
+    for parent in path.parents:
+        if parent.name.endswith(".app"):
+            return parent
+    return None
+
+
 def resolve_frozen_runtime_dir() -> Path:
     env_dir = os.environ.get("ECONEXG_DATA_DIR", "").strip()
     if env_dir:
         return Path(env_dir).expanduser().resolve()
-    exe_dir = Path(sys.executable).resolve().parent
+
+    exe_path = Path(sys.executable).resolve()
+    exe_dir = exe_path.parent
     exe_posix = exe_dir.as_posix()
+    exe_lower = exe_posix.lower()
+
+    # macOS .app bundle: never write inside .app; prefer sibling folder if writable, else ~/eConEXG-Web/user_data
+    if ".app/Contents/MacOS" in exe_posix:
+        bundle = _find_macos_app_bundle(exe_path)
+        if bundle is not None:
+            sibling_parent = bundle.parent
+            sp_posix = sibling_parent.as_posix()
+            if (
+                not sp_posix.startswith(("/Applications", "/System/"))
+                and "AppTranslocation" not in sp_posix
+                and _is_dir_writable(sibling_parent)
+            ):
+                return sibling_parent / "eConEXG-Web_data"
+        return Path.home() / "eConEXG-Web" / "user_data"
+
+    # System read-only install locations (/opt, /usr, Windows Program Files)
     if (
         exe_posix.startswith(("/opt/", "/usr/"))
-        or ".app/Contents/MacOS" in exe_posix
-        or not os.access(exe_dir, os.W_OK)
+        or "/program files/" in exe_lower
+        or "/program files (x86)/" in exe_lower
+        or not _is_dir_writable(exe_dir)
     ):
-        return Path.home() / "eConEXG-Web"
-    return exe_dir
+        return Path.home() / "eConEXG-Web" / "user_data"
+
+    return exe_dir / "user_data"
+
+
+def resolve_data_dir() -> Path:
+    env_dir = os.environ.get("ECONEXG_DATA_DIR", "").strip()
+    if env_dir:
+        return Path(env_dir).expanduser().resolve()
+    if getattr(sys, "frozen", False):
+        return resolve_frozen_runtime_dir()
+    return Path(__file__).resolve().parent.parent / "user_data"
+
+
+def migrate_legacy_data_dir(data_dir: Path) -> list[str]:
+    """One-time safe migration from flat legacy sibling files into dedicated user_data/."""
+    if data_dir.name != "user_data":
+        return []
+    legacy_root = data_dir.parent
+    if not legacy_root.is_dir():
+        return []
+
+    migrated: list[str] = []
+    candidates = (("settings.json", False), ("montages", True), ("recordings", True))
+    for name, is_dir in candidates:
+        src = legacy_root / name
+        dst = data_dir / name
+        if dst.exists():
+            continue
+        if is_dir:
+            if not src.is_dir():
+                continue
+            try:
+                has_items = any(src.iterdir())
+            except OSError:
+                continue
+            if not has_items:
+                continue
+        else:
+            if not src.is_file():
+                continue
+        try:
+            data_dir.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(src), str(dst))
+            migrated.append(name)
+        except OSError:
+            continue
+    return migrated
 
 
 def resolve_recordings_dir() -> Path:
-    if getattr(sys, "frozen", False):
-        return resolve_frozen_runtime_dir() / "recordings"
-    return Path(__file__).resolve().parent.parent / "recordings"
+    return resolve_data_dir() / "recordings"
 
 
 def resolve_montages_dir() -> Path:
-    if getattr(sys, "frozen", False):
-        return resolve_frozen_runtime_dir() / "montages"
-    return Path(__file__).resolve().parent.parent / "montages"
+    return resolve_data_dir() / "montages"
 
 
 def resolve_settings_file() -> Path:
-    if getattr(sys, "frozen", False):
-        return resolve_frozen_runtime_dir() / "settings.json"
-    return Path(__file__).resolve().parent.parent / "settings.json"
+    return resolve_data_dir() / "settings.json"
 
 
 def _get_lan_urls(port: Optional[int]) -> list[str]:
@@ -162,10 +242,32 @@ class ApplyChannelsRequest(BaseModel):
     preset_id: Optional[str] = None
 
 
-session = AcquisitionSession(recordings_dir=resolve_recordings_dir())
-montage_store = MontageStore(montages_dir=resolve_montages_dir())
-settings_store = SettingsStore(settings_file=resolve_settings_file())
+_active_data_dir = resolve_data_dir()
+_migrated_items = migrate_legacy_data_dir(_active_data_dir)
+if _migrated_items:
+    print(
+        f"[eConEXG-Web] Migrated legacy data ({', '.join(_migrated_items)}) into {_active_data_dir}",
+        flush=True,
+    )
+
+session = AcquisitionSession(recordings_dir=_active_data_dir / "recordings")
+montage_store = MontageStore(montages_dir=_active_data_dir / "montages")
+settings_store = SettingsStore(settings_file=_active_data_dir / "settings.json")
 trigger_ctrl = TriggerController()
+
+
+def set_data_dir(path: Path) -> None:
+    global _active_data_dir
+    resolved = path.expanduser().resolve()
+    _active_data_dir = resolved
+    session.set_recordings_dir(resolved / "recordings")
+    montage_store.set_montages_dir(resolved / "montages")
+    settings_store.set_settings_file(resolved / "settings.json")
+    sync_session_filter_from_settings()
+
+
+def get_data_dir() -> Path:
+    return _active_data_dir
 
 
 def sync_session_filter_from_settings() -> None:
@@ -224,6 +326,7 @@ def health() -> dict[str, Any]:
         "port": port,
         "lan_urls": _get_lan_urls(port),
         "static_ready": (resolve_static_dir() / "index.html").exists(),
+        "data_dir": str(_active_data_dir),
     }
 
 

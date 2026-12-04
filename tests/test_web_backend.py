@@ -539,12 +539,56 @@ def test_linux_deb_rpm_packaging_script_and_opt_fallback(
             assert "%global __os_install_post %{nil}" in rpm_spec
             assert f"ExclusiveArch:  {expected_rpm}" in rpm_spec
 
-    # Verify /opt/ frozen executable falls back to user home directory
+    # Verify frozen runtime directory rules across writable dir, /opt/, macOS .app, and env override
     from web_app.backend import main as econ_main
 
     monkeypatch.delenv("ECONEXG_DATA_DIR", raising=False)
+
+    # 1. Read-only /opt/ install falls back to ~/eConEXG-Web/user_data
     monkeypatch.setattr(sys, "executable", "/opt/econexg-web/eConEXG-Web")
-    assert econ_main.resolve_frozen_runtime_dir() == Path.home() / "eConEXG-Web"
+    assert econ_main.resolve_frozen_runtime_dir() == Path.home() / "eConEXG-Web" / "user_data"
+
+    # 2. Writable portable folder stores dedicated user_data/ beside the executable
+    portable_dir = tmp_path / "portable_econexg"
+    portable_dir.mkdir()
+    monkeypatch.setattr(sys, "executable", str(portable_dir / "eConEXG-Web"))
+    assert econ_main.resolve_frozen_runtime_dir() == portable_dir.resolve() / "user_data"
+
+    # 3. macOS .app inside a writable user folder stores sibling eConEXG-Web_data/ outside the .app
+    app_exe = tmp_path / "EEG_Apps" / "eConEXG-Web.app" / "Contents" / "MacOS" / "eConEXG-Web"
+    app_exe.parent.mkdir(parents=True)
+    monkeypatch.setattr(sys, "executable", str(app_exe))
+    assert econ_main.resolve_frozen_runtime_dir() == (tmp_path / "EEG_Apps").resolve() / "eConEXG-Web_data"
+
+    # 4. macOS .app under /Applications falls back to ~/eConEXG-Web/user_data
+    monkeypatch.setattr(sys, "executable", "/Applications/eConEXG-Web.app/Contents/MacOS/eConEXG-Web")
+    assert econ_main.resolve_frozen_runtime_dir() == Path.home() / "eConEXG-Web" / "user_data"
+
+    # 5. Explicit ECONEXG_DATA_DIR env var always wins
+    custom_dir = tmp_path / "custom_data"
+    monkeypatch.setenv("ECONEXG_DATA_DIR", str(custom_dir))
+    assert econ_main.resolve_frozen_runtime_dir() == custom_dir.resolve()
+
+    # 6. One-time legacy migration moves flat settings/montages/recordings into user_data/ safely
+    legacy_root = tmp_path / "legacy_install"
+    legacy_root.mkdir()
+    (legacy_root / "settings.json").write_text('{"theme":"light"}', encoding="utf-8")
+    (legacy_root / "montages").mkdir()
+    (legacy_root / "montages" / "_last_used.json").write_text("{}", encoding="utf-8")
+    (legacy_root / "recordings").mkdir()
+    (legacy_root / "recordings" / "a.bdf").write_bytes(b"bdf")
+    target_user_data = legacy_root / "user_data"
+
+    migrated = econ_main.migrate_legacy_data_dir(target_user_data)
+    assert set(migrated) == {"settings.json", "montages", "recordings"}
+    assert (target_user_data / "settings.json").is_file()
+    assert (target_user_data / "montages" / "_last_used.json").is_file()
+    assert (target_user_data / "recordings" / "a.bdf").is_file()
+
+    # Subsequent migration must not overwrite existing files in user_data/
+    (legacy_root / "settings.json").write_text('{"theme":"dark"}', encoding="utf-8")
+    assert econ_main.migrate_legacy_data_dir(target_user_data) == []
+    assert (target_user_data / "settings.json").read_text(encoding="utf-8") == '{"theme":"light"}'
 
 
 def test_impedance_classification_and_freshness_detection() -> None:
@@ -692,3 +736,41 @@ def test_last_used_layout_auto_restored_on_reconnect(tmp_path: Path) -> None:
     finally:
         session.shutdown()
         montage_store.set_montages_dir(prev_dir)
+
+
+def test_phase_continuous_decimation_and_waveform_display_settings(tmp_path: Path) -> None:
+    from web_app.backend.core.signal_proc import decimate_chunk_with_phase
+
+    # Streaming irregular chunk sizes with decim=4 must equal exact full-array [::4]
+    full = np.arange(100, dtype=np.float32).reshape(50, 2)
+    chunks = [full[:7], full[7:9], full[9:22], full[22:23], full[23:50]]
+    phase = 0
+    outs = []
+    for c in chunks:
+        disp, phase = decimate_chunk_with_phase(c, decim=4, phase=phase)
+        if disp.shape[0] > 0:
+            outs.append(disp)
+    merged = np.vstack(outs)
+    np.testing.assert_array_equal(merged, full[::4])
+
+    # Verify waveform sweep_mode / line_width defaults & persistence
+    prev_file = settings_store.settings_file
+    settings_store.set_settings_file(tmp_path / "settings.json")
+    try:
+        with TestClient(app) as client:
+            r_get = client.get("/api/settings")
+            assert r_get.status_code == 200
+            wf = r_get.json()["settings"]["waveform"]
+            assert wf["sweep_mode"] == "sweep"
+            assert wf["line_width"] == "normal"
+
+            r_put = client.put(
+                "/api/settings",
+                json={"waveform": {"sweep_mode": "scroll", "line_width": "thin"}},
+            )
+            assert r_put.status_code == 200
+            wf2 = r_put.json()["settings"]["waveform"]
+            assert wf2["sweep_mode"] == "scroll"
+            assert wf2["line_width"] == "thin"
+    finally:
+        settings_store.set_settings_file(prev_file)

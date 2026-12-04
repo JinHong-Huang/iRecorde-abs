@@ -659,3 +659,19 @@ def compute_decimation_factor(fs: int, n_channels: int) -> int:
     if fs <= max_display_fs:
         return 1
     return max(1, fs // max_display_fs)
+
+
+def decimate_chunk_with_phase(
+    merged: np.ndarray, decim: int, phase: int = 0
+) -> tuple[np.ndarray, int]:
+    """Decimate a 2D chunk (n_samples, n_channels) while preserving exact cross-chunk phase."""
+    if decim <= 1 or merged.shape[0] == 0:
+        return merged, 0
+    n_total = merged.shape[0]
+    offset = max(0, int(phase))
+    if offset >= n_total:
+        return merged[:0], offset - n_total
+    disp = merged[offset::decim]
+    last_taken = offset + (disp.shape[0] - 1) * decim
+    next_phase = decim - (n_total - last_taken)
+    return disp, next_phase

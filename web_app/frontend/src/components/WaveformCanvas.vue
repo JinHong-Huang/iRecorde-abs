@@ -1,6 +1,13 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
-import type { BinaryWaveFrame, ChannelFilterRule, FilterConfig, FilterMode } from '../api/client'
+import type {
+  BinaryWaveFrame,
+  ChannelFilterRule,
+  FilterConfig,
+  FilterMode,
+  WaveformLineWidth,
+  WaveformSweepMode,
+} from '../api/client'
 import { useSessionStore } from '../stores/session'
 
 const store = useSessionStore()
@@ -11,6 +18,8 @@ const containerRef = ref<HTMLDivElement | null>(null)
 const windowSec = ref(store.settings.waveform.window_sec)
 const scaleUv = ref<number>(store.settings.waveform.scale_uv) // 0 means auto-scale per channel
 const pageSize = ref(store.settings.waveform.page_size)
+const sweepMode = ref<WaveformSweepMode>(store.settings.waveform.sweep_mode ?? 'sweep')
+const lineWidthPref = ref<WaveformLineWidth>(store.settings.waveform.line_width ?? 'normal')
 const pageIndex = ref(0)
 const paused = ref(false)
 const renderFps = ref(0)
@@ -82,6 +91,9 @@ watch(
     windowSec.value = wf.window_sec
     scaleUv.value = wf.scale_uv
     pageSize.value = wf.page_size
+    sweepMode.value = wf.sweep_mode === 'scroll' ? 'scroll' : 'sweep'
+    lineWidthPref.value =
+      wf.line_width === 'thin' || wf.line_width === 'thick' ? wf.line_width : 'normal'
     filterForm.detrend = wf.filter.detrend
     filterForm.notch_hz = wf.filter.notch_hz
     filterForm.mode = wf.filter.mode ?? 'bandpass'
@@ -105,6 +117,8 @@ function saveWaveformPrefs(): void {
       window_sec: windowSec.value,
       scale_uv: scaleUv.value,
       page_size: pageSize.value,
+      sweep_mode: sweepMode.value,
+      line_width: lineWidthPref.value,
     },
   })
 }
@@ -166,6 +180,8 @@ let ringChannels = 0
 let ringFs = 500
 let ringLen = 2500
 let ringBuffers: Float32Array[] = []
+let autoScaleRanges = new Float32Array(0)
+let autoScaleScratch = new Float32Array(512)
 let writePtr = 0
 let totalWritten = 0
 
@@ -185,6 +201,7 @@ function initBuffers(chCount: number, fs: number): void {
   ringFs = safeFs
   ringLen = nextLen
   ringBuffers = Array.from({ length: chCount }, () => new Float32Array(ringLen))
+  autoScaleRanges = new Float32Array(chCount)
   writePtr = 0
   totalWritten = 0
   triggerEvents = []
@@ -273,9 +290,9 @@ const LIGHT_PALETTE = [
   '#ea580c',
 ]
 
-const LEFT_PAD = 122
+const LEFT_PAD = 132
 const RIGHT_PAD = 14
-const TOP_PAD = 12
+const TOP_PAD = 14
 const BOTTOM_PAD = 24
 
 function formatHz(val: number | null): string {
@@ -312,6 +329,300 @@ let rafId = 0
 let resizeObserver: ResizeObserver | null = null
 let fpsCount = 0
 let fpsLast = performance.now()
+let lastBackingW = 0
+let lastBackingH = 0
+let lastBackingDpr = 1
+
+function snapHalf(v: number, dpr: number): number {
+  return (Math.round(v * dpr) + 0.5) / dpr
+}
+
+function snapInt(v: number, dpr: number): number {
+  return Math.round(v * dpr) / dpr
+}
+
+function syncCanvasBackingStore(): { width: number; height: number; dpr: number } | null {
+  const canvas = canvasRef.value
+  const container = containerRef.value
+  if (!canvas || !container) return null
+  const rect = container.getBoundingClientRect()
+  if (rect.width <= 0 || rect.height <= 0) return null
+  const dpr = Math.max(1, window.devicePixelRatio || 1)
+  const physW = Math.max(1, Math.round(rect.width * dpr))
+  const physH = Math.max(1, Math.round(rect.height * dpr))
+  if (physW !== lastBackingW || physH !== lastBackingH || dpr !== lastBackingDpr) {
+    canvas.width = physW
+    canvas.height = physH
+    canvas.style.width = `${physW / dpr}px`
+    canvas.style.height = `${physH / dpr}px`
+    lastBackingW = physW
+    lastBackingH = physH
+    lastBackingDpr = dpr
+  }
+  return { width: physW / dpr, height: physH / dpr, dpr }
+}
+
+function computeSmoothedAutoRange(chIdx: number, buf: Float32Array, validSamples: number): number {
+  const n = Math.min(validSamples, ringLen)
+  if (n < 2) return 100
+  const stride = Math.max(1, Math.floor(n / 512))
+  let count = 0
+  let maxAbs = 0
+  const startIdx = totalWritten >= ringLen ? writePtr : 0
+  for (let i = 0; i < n && count < 512; i += stride) {
+    const a = Math.abs(buf[(startIdx + i) % ringLen])
+    if (Number.isFinite(a)) {
+      autoScaleScratch[count++] = a
+      if (a > maxAbs) maxAbs = a
+    }
+  }
+  if (count === 0) return 100
+  const view = autoScaleScratch.subarray(0, count)
+  view.sort()
+  const p98 = view[Math.min(count - 1, Math.floor(count * 0.98))]
+  const robust = Math.max(10, Math.min(maxAbs * 1.15, Math.max(p98 * 1.35, 10)))
+  const prev = autoScaleRanges[chIdx]
+  if (!prev || !Number.isFinite(prev) || prev <= 0) {
+    autoScaleRanges[chIdx] = robust
+    return robust
+  }
+  const alpha = robust > prev ? 0.25 : 0.05
+  const next = prev + (robust - prev) * alpha
+  autoScaleRanges[chIdx] = next
+  return next
+}
+
+function resolveTraceStrokeWidth(dpr: number, samplesPerPhysPx: number): number {
+  const base =
+    lineWidthPref.value === 'thin'
+      ? 0.85
+      : lineWidthPref.value === 'thick'
+        ? 1.65
+        : 1.15
+  const densityScale =
+    samplesPerPhysPx > 4 ? 0.78 : samplesPerPhysPx > 2 ? 0.88 : 1.0
+  return Math.max(1 / dpr, base * densityScale)
+}
+
+function clampLaneY(y: number, laneTop: number, laneBottom: number, laneH: number): number {
+  return Math.max(laneTop - laneH, Math.min(laneBottom + laneH, y))
+}
+
+function traceDirectRingRange(
+  ctx: CanvasRenderingContext2D,
+  buf: Float32Array,
+  bufStart: number,
+  sampleCount: number,
+  xStartIdx: number,
+  leftPad: number,
+  plotW: number,
+  centerY: number,
+  yScale: number,
+  laneTop: number,
+  laneBottom: number,
+  laneH: number,
+): void {
+  if (sampleCount < 2) return
+  const denom = Math.max(1, ringLen - 1)
+  ctx.beginPath()
+  for (let i = 0; i < sampleCount; i++) {
+    const val = buf[(bufStart + i) % ringLen]
+    const x = leftPad + ((xStartIdx + i) / denom) * plotW
+    const y = clampLaneY(centerY - val * yScale, laneTop, laneBottom, laneH)
+    if (i === 0) ctx.moveTo(x, y)
+    else ctx.lineTo(x, y)
+  }
+  ctx.stroke()
+}
+
+function traceSweepRange(
+  ctx: CanvasRenderingContext2D,
+  buf: Float32Array,
+  idxStart: number,
+  idxEnd: number,
+  leftPad: number,
+  plotW: number,
+  physPlotW: number,
+  dpr: number,
+  centerY: number,
+  yScale: number,
+  laneTop: number,
+  laneBottom: number,
+  laneH: number,
+): void {
+  const segLen = idxEnd - idxStart
+  if (segLen < 2) return
+  if (ringLen <= physPlotW * 1.5) {
+    traceDirectRingRange(
+      ctx,
+      buf,
+      idxStart,
+      segLen,
+      idxStart,
+      leftPad,
+      plotW,
+      centerY,
+      yScale,
+      laneTop,
+      laneBottom,
+      laneH,
+    )
+    return
+  }
+
+  const samplesPerPhysPx = ringLen / physPlotW
+  const pxStart = Math.max(0, Math.floor((idxStart / ringLen) * physPlotW))
+  const pxEnd = Math.min(physPlotW, Math.ceil((idxEnd / ringLen) * physPlotW))
+  if (pxEnd <= pxStart) return
+
+  const minDelta = 0.25 / dpr
+  ctx.beginPath()
+  let started = false
+
+  for (let px = pxStart; px < pxEnd; px++) {
+    const s0 = Math.max(idxStart, Math.floor(px * samplesPerPhysPx))
+    const s1 = Math.min(idxEnd, Math.max(s0 + 1, Math.floor((px + 1) * samplesPerPhysPx)))
+    if (s1 <= s0) continue
+
+    const firstV = buf[s0]
+    const lastV = buf[s1 - 1]
+    let minV = firstV
+    let maxV = firstV
+    let minIdx = s0
+    let maxIdx = s0
+    for (let s = s0 + 1; s < s1; s++) {
+      const v = buf[s]
+      if (v < minV) {
+        minV = v
+        minIdx = s
+      }
+      if (v > maxV) {
+        maxV = v
+        maxIdx = s
+      }
+    }
+
+    const x = leftPad + (px + 0.5) / dpr
+    const yFirst = clampLaneY(centerY - firstV * yScale, laneTop, laneBottom, laneH)
+    const yLast = clampLaneY(centerY - lastV * yScale, laneTop, laneBottom, laneH)
+    const yMin = clampLaneY(centerY - maxV * yScale, laneTop, laneBottom, laneH)
+    const yMax = clampLaneY(centerY - minV * yScale, laneTop, laneBottom, laneH)
+
+    if (!started) {
+      ctx.moveTo(x, yFirst)
+      started = true
+    } else {
+      ctx.lineTo(x, yFirst)
+    }
+    if (minIdx <= maxIdx) {
+      if (Math.abs(yMax - yFirst) > minDelta) ctx.lineTo(x, yMax)
+      if (Math.abs(yMin - yMax) > minDelta) ctx.lineTo(x, yMin)
+      if (Math.abs(yLast - yMin) > minDelta) ctx.lineTo(x, yLast)
+    } else {
+      if (Math.abs(yMin - yFirst) > minDelta) ctx.lineTo(x, yMin)
+      if (Math.abs(yMax - yMin) > minDelta) ctx.lineTo(x, yMax)
+      if (Math.abs(yLast - yMax) > minDelta) ctx.lineTo(x, yLast)
+    }
+  }
+  if (started) ctx.stroke()
+}
+
+function traceScrollWaveform(
+  ctx: CanvasRenderingContext2D,
+  buf: Float32Array,
+  validSamples: number,
+  leftPad: number,
+  plotW: number,
+  physPlotW: number,
+  dpr: number,
+  centerY: number,
+  yScale: number,
+  laneTop: number,
+  laneBottom: number,
+  laneH: number,
+): void {
+  const oldestPtr = writePtr
+  const startRel = Math.max(0, ringLen - validSamples)
+  const count = ringLen - startRel
+  if (count < 2) return
+
+  if (ringLen <= physPlotW * 1.5) {
+    traceDirectRingRange(
+      ctx,
+      buf,
+      (oldestPtr + startRel) % ringLen,
+      count,
+      startRel,
+      leftPad,
+      plotW,
+      centerY,
+      yScale,
+      laneTop,
+      laneBottom,
+      laneH,
+    )
+    return
+  }
+
+  // Global-sample-aligned buckets prevent min/max vertical shimmer while scrolling
+  const step = Math.max(2, Math.round(ringLen / physPlotW))
+  const windowStartAbs = totalWritten - ringLen
+  const firstValidAbs = totalWritten - validSamples
+  const alignedStartAbs = Math.floor(firstValidAbs / step) * step
+  const minDelta = 0.25 / dpr
+
+  ctx.beginPath()
+  let started = false
+  for (let bAbs = alignedStartAbs; bAbs < totalWritten; bAbs += step) {
+    const sAbs0 = Math.max(firstValidAbs, bAbs)
+    const sAbs1 = Math.min(totalWritten, bAbs + step)
+    if (sAbs1 <= sAbs0) continue
+
+    const rel0 = sAbs0 - windowStartAbs
+    const rel1 = sAbs1 - windowStartAbs
+    const firstV = buf[(oldestPtr + rel0) % ringLen]
+    const lastV = buf[(oldestPtr + rel1 - 1) % ringLen]
+    let minV = firstV
+    let maxV = firstV
+    let minIdx = rel0
+    let maxIdx = rel0
+    for (let r = rel0 + 1; r < rel1; r++) {
+      const v = buf[(oldestPtr + r) % ringLen]
+      if (v < minV) {
+        minV = v
+        minIdx = r
+      }
+      if (v > maxV) {
+        maxV = v
+        maxIdx = r
+      }
+    }
+
+    const midRel = (rel0 + rel1 - 1) * 0.5
+    const x = leftPad + (midRel / Math.max(1, ringLen - 1)) * plotW
+    const yFirst = clampLaneY(centerY - firstV * yScale, laneTop, laneBottom, laneH)
+    const yLast = clampLaneY(centerY - lastV * yScale, laneTop, laneBottom, laneH)
+    const yMin = clampLaneY(centerY - maxV * yScale, laneTop, laneBottom, laneH)
+    const yMax = clampLaneY(centerY - minV * yScale, laneTop, laneBottom, laneH)
+
+    if (!started) {
+      ctx.moveTo(x, yFirst)
+      started = true
+    } else {
+      ctx.lineTo(x, yFirst)
+    }
+    if (minIdx <= maxIdx) {
+      if (Math.abs(yMax - yFirst) > minDelta) ctx.lineTo(x, yMax)
+      if (Math.abs(yMin - yMax) > minDelta) ctx.lineTo(x, yMin)
+      if (Math.abs(yLast - yMin) > minDelta) ctx.lineTo(x, yLast)
+    } else {
+      if (Math.abs(yMin - yFirst) > minDelta) ctx.lineTo(x, yMin)
+      if (Math.abs(yMax - yMin) > minDelta) ctx.lineTo(x, yMax)
+      if (Math.abs(yLast - yMax) > minDelta) ctx.lineTo(x, yLast)
+    }
+  }
+  if (started) ctx.stroke()
+}
 
 function drawScope(): void {
   rafId = window.requestAnimationFrame(drawScope)
@@ -326,19 +637,20 @@ function drawScope(): void {
 
   const canvas = canvasRef.value
   if (!canvas) return
+  const metrics = syncCanvasBackingStore()
+  if (!metrics) return
   const ctx = canvas.getContext('2d')
   if (!ctx) return
 
-  const dpr = window.devicePixelRatio || 1
-  const width = canvas.width / dpr
-  const height = canvas.height / dpr
-  if (width <= 0 || height <= 0) return
+  const { width, height, dpr } = metrics
+  const hairline = 1 / dpr
 
   ctx.save()
-  ctx.scale(dpr, dpr)
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
 
   const isLight = store.theme === 'light'
   const palette = isLight ? LIGHT_PALETTE : DARK_PALETTE
+  const isSweep = sweepMode.value === 'sweep'
 
   // Background
   ctx.fillStyle = isLight ? '#ffffff' : '#060a12'
@@ -350,28 +662,48 @@ function drawScope(): void {
   const bottomPad = BOTTOM_PAD
   const plotW = Math.max(10, width - leftPad - rightPad)
   const plotH = Math.max(10, height - topPad - bottomPad)
+  const physPlotW = Math.max(2, Math.round(plotW * dpr))
 
-  // Grid lines (vertical seconds)
-  ctx.strokeStyle = isLight ? 'rgba(148, 163, 184, 0.28)' : 'rgba(148, 163, 184, 0.11)'
-  ctx.lineWidth = 1
+  const channels = visibleChannels.value
+  const startCh = visibleStart.value
+  const endCh = visibleEnd.value
+  const count = Math.max(1, endCh - startCh)
+  const laneH = plotH / count
+
+  // Subtle alternating lane shading for multi-channel readability
+  if (channels.length > 0 && ringBuffers.length > 0) {
+    ctx.fillStyle = isLight ? 'rgba(148, 163, 184, 0.055)' : 'rgba(148, 163, 184, 0.032)'
+    for (let idx = 1; idx < count; idx += 2) {
+      const y0 = snapInt(topPad + idx * laneH, dpr)
+      const y1 = snapInt(topPad + (idx + 1) * laneH, dpr)
+      ctx.fillRect(leftPad, y0, plotW, Math.max(1, y1 - y0))
+    }
+  }
+
+  // Crisp 1-physical-px vertical time grid lines
+  ctx.strokeStyle = isLight ? 'rgba(148, 163, 184, 0.32)' : 'rgba(148, 163, 184, 0.12)'
+  ctx.lineWidth = hairline
   ctx.fillStyle = isLight ? '#475569' : '#64748b'
   ctx.font = '11px ui-monospace, SFMono-Regular, monospace'
   ctx.textBaseline = 'top'
+  ctx.textAlign = 'left'
 
   const secStep = windowSec.value >= 10 ? 2 : 1
   for (let s = 0; s <= windowSec.value; s += secStep) {
-    const x = leftPad + (s / windowSec.value) * plotW
+    const rawX = leftPad + (s / windowSec.value) * plotW
+    const x = snapHalf(rawX, dpr)
     ctx.beginPath()
     ctx.moveTo(x, topPad)
     ctx.lineTo(x, topPad + plotH)
     ctx.stroke()
-    ctx.fillText(`-${windowSec.value - s}s`, x + 3, topPad + plotH + 5)
+    const timeLabel = isSweep ? `${s}s` : `-${windowSec.value - s}s`
+    const tx = s === windowSec.value ? snapInt(rawX - 24, dpr) : snapInt(rawX + 3, dpr)
+    ctx.fillText(timeLabel, tx, snapInt(topPad + plotH + 5, dpr))
   }
 
-  const channels = visibleChannels.value
   if (channels.length === 0 || ringBuffers.length === 0) {
     ctx.fillStyle = isLight ? '#475569' : '#64748b'
-    ctx.font = '14px sans-serif'
+    ctx.font = '14px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif'
     ctx.textAlign = 'center'
     ctx.textBaseline = 'middle'
     ctx.fillText(
@@ -380,20 +712,22 @@ function drawScope(): void {
           ? '请先在「电极布置」中启用至少 1 个通道'
           : '已连接，点击左侧「开始信号采集」以查看实时波形（或检查通道显示筛选）'
         : '请先在左侧选择设备并连接（可直接使用 Mock Simulator 体验）',
-      leftPad + plotW / 2,
-      topPad + plotH / 2,
+      snapInt(leftPad + plotW / 2, dpr),
+      snapInt(topPad + plotH / 2, dpr),
     )
+    ctx.strokeStyle = isLight ? '#cbd5e1' : '#1e293b'
+    ctx.lineWidth = hairline
+    ctx.strokeRect(snapHalf(leftPad, dpr), snapHalf(topPad, dpr), plotW, plotH)
     ctx.restore()
     return
   }
 
-  const startCh = visibleStart.value
-  const endCh = visibleEnd.value
-  const count = Math.max(1, endCh - startCh)
-  const laneH = plotH / count
   const validSamples = Math.min(totalWritten, ringLen)
+  const gapSamples = Math.max(2, Math.round(ringLen * 0.025))
+  const samplesPerPhysPx = ringLen / physPlotW
+  const traceWidth = resolveTraceStrokeWidth(dpr, samplesPerPhysPx)
 
-  // Clip plot area
+  // Clip full plot area for grid baselines & triggers
   ctx.save()
   ctx.beginPath()
   ctx.rect(leftPad, topPad, plotW, plotH)
@@ -401,24 +735,39 @@ function drawScope(): void {
 
   // Trigger vertical markers
   if (triggerEvents.length > 0 && validSamples > 0) {
-    const windowStartSample = totalWritten - ringLen
-    ctx.strokeStyle = isLight ? 'rgba(225, 29, 72, 0.8)' : 'rgba(244, 63, 94, 0.75)'
+    ctx.strokeStyle = isLight ? 'rgba(225, 29, 72, 0.85)' : 'rgba(244, 63, 94, 0.8)'
     ctx.fillStyle = isLight ? '#e11d48' : '#fb7185'
-    ctx.font = '10px ui-monospace, monospace'
+    ctx.lineWidth = hairline
+    ctx.font = '10px ui-monospace, SFMono-Regular, monospace'
+    ctx.textAlign = 'left'
+    ctx.textBaseline = 'top'
+
     for (const ev of triggerEvents) {
-      const rel = (ev.sampleIndex - windowStartSample) / ringLen
-      if (rel < 0 || rel > 1) continue
-      const x = leftPad + rel * plotW
+      let x = -1
+      if (isSweep) {
+        const age = totalWritten - ev.sampleIndex
+        if (age < 0 || age >= ringLen - gapSamples) continue
+        const pos = ((ev.sampleIndex % ringLen) + ringLen) % ringLen
+        x = leftPad + (pos / Math.max(1, ringLen - 1)) * plotW
+      } else {
+        const windowStartSample = totalWritten - ringLen
+        const rel = (ev.sampleIndex - windowStartSample) / ringLen
+        if (rel < 0 || rel > 1) continue
+        x = leftPad + rel * plotW
+      }
+      const sx = snapHalf(x, dpr)
       ctx.beginPath()
-      ctx.moveTo(x, topPad)
-      ctx.lineTo(x, topPad + plotH)
+      ctx.moveTo(sx, topPad)
+      ctx.lineTo(sx, topPad + plotH)
       ctx.stroke()
-      ctx.fillText(`T${ev.code}`, x + 3, topPad + 2)
+      ctx.fillText(`T${ev.code}`, snapInt(x + 3, dpr), snapInt(topPad + 2, dpr))
     }
   }
 
+  // Track effective half-range per visible lane for label readout
+  const laneRanges: number[] = new Array(count).fill(scaleUv.value > 0 ? scaleUv.value : 100)
+
   // Draw waveforms per visible channel
-  const pixelBuckets = Math.max(2, Math.floor(plotW))
   for (let idx = 0; idx < count; idx++) {
     const chItem = channels[startCh + idx]
     if (!chItem) continue
@@ -426,98 +775,174 @@ function drawScope(): void {
     const buf = ringBuffers[chIdx]
     if (!buf) continue
 
-    const centerY = topPad + (idx + 0.5) * laneH
+    const laneTop = topPad + idx * laneH
+    const laneBottom = topPad + (idx + 1) * laneH
+    const centerY = laneTop + laneH * 0.5
+    const baselineY = snapHalf(centerY, dpr)
 
-    // Lane baseline
+    // Crisp 1-physical-px lane baseline
     ctx.strokeStyle = isLight ? 'rgba(203, 213, 225, 0.85)' : 'rgba(51, 65, 85, 0.45)'
-    ctx.lineWidth = 1
+    ctx.lineWidth = hairline
     ctx.beginPath()
-    ctx.moveTo(leftPad, centerY)
-    ctx.lineTo(leftPad + plotW, centerY)
+    ctx.moveTo(leftPad, baselineY)
+    ctx.lineTo(leftPad + plotW, baselineY)
     ctx.stroke()
 
     if (validSamples < 2) continue
 
-    let halfRange = scaleUv.value
-    if (halfRange <= 0) {
-      let maxAbs = 10
-      for (let i = 0; i < ringLen; i++) {
-        const a = Math.abs(buf[i])
-        if (a > maxAbs) maxAbs = a
-      }
-      halfRange = maxAbs * 1.15
-    }
+    const halfRange =
+      scaleUv.value > 0
+        ? scaleUv.value
+        : computeSmoothedAutoRange(chIdx, buf, validSamples)
+    laneRanges[idx] = halfRange
 
-    const yScale = (laneH * 0.42) / halfRange
-    ctx.strokeStyle = palette[chItem.hwIndex % palette.length]
-    ctx.lineWidth = 1.25
+    const yScale = (laneH * 0.44) / halfRange
+
+    // Per-lane clip avoids flat clipping bars on lane edges while preventing cross-lane bleed
+    ctx.save()
     ctx.beginPath()
+    ctx.rect(leftPad, snapInt(laneTop, dpr), plotW, Math.max(1, snapInt(laneBottom, dpr) - snapInt(laneTop, dpr)))
+    ctx.clip()
 
-    const oldestPtr = writePtr
-    if (ringLen <= pixelBuckets * 2) {
-      for (let i = 0; i < ringLen; i++) {
-        const val = buf[(oldestPtr + i) % ringLen]
-        const x = leftPad + (i / (ringLen - 1)) * plotW
-        const y = Math.max(
-          topPad + idx * laneH + 2,
-          Math.min(topPad + (idx + 1) * laneH - 2, centerY - val * yScale),
+    ctx.strokeStyle = palette[chItem.hwIndex % palette.length]
+    ctx.lineWidth = traceWidth
+    ctx.lineJoin = 'round'
+    ctx.lineCap = 'round'
+
+    if (isSweep) {
+      if (totalWritten < ringLen) {
+        traceSweepRange(
+          ctx,
+          buf,
+          0,
+          writePtr,
+          leftPad,
+          plotW,
+          physPlotW,
+          dpr,
+          centerY,
+          yScale,
+          laneTop,
+          laneBottom,
+          laneH,
         )
-        if (i === 0) ctx.moveTo(x, y)
-        else ctx.lineTo(x, y)
+      } else {
+        const rightStart = writePtr + gapSamples
+        if (rightStart < ringLen) {
+          // Left (newest) segment: [0, writePtr)
+          traceSweepRange(
+            ctx,
+            buf,
+            0,
+            writePtr,
+            leftPad,
+            plotW,
+            physPlotW,
+            dpr,
+            centerY,
+            yScale,
+            laneTop,
+            laneBottom,
+            laneH,
+          )
+          // Right (older stationary) segment: [rightStart, ringLen)
+          traceSweepRange(
+            ctx,
+            buf,
+            rightStart,
+            ringLen,
+            leftPad,
+            plotW,
+            physPlotW,
+            dpr,
+            centerY,
+            yScale,
+            laneTop,
+            laneBottom,
+            laneH,
+          )
+        } else {
+          // Wipe gap wrapped around right edge -> single contiguous segment
+          const wrappedStart = rightStart - ringLen
+          traceSweepRange(
+            ctx,
+            buf,
+            wrappedStart,
+            writePtr,
+            leftPad,
+            plotW,
+            physPlotW,
+            dpr,
+            centerY,
+            yScale,
+            laneTop,
+            laneBottom,
+            laneH,
+          )
+        }
       }
     } else {
-      // Min-max envelope decimation per horizontal pixel for high-fs smoothness
-      const samplesPerPx = ringLen / pixelBuckets
-      for (let px = 0; px < pixelBuckets; px++) {
-        const s0 = Math.floor(px * samplesPerPx)
-        const s1 = Math.min(ringLen, Math.floor((px + 1) * samplesPerPx))
-        let minV = Infinity
-        let maxV = -Infinity
-        for (let s = s0; s < s1; s++) {
-          const v = buf[(oldestPtr + s) % ringLen]
-          if (v < minV) minV = v
-          if (v > maxV) maxV = v
-        }
-        const x = leftPad + px
-        const yMin = Math.max(
-          topPad + idx * laneH + 2,
-          Math.min(topPad + (idx + 1) * laneH - 2, centerY - maxV * yScale),
-        )
-        const yMax = Math.max(
-          topPad + idx * laneH + 2,
-          Math.min(topPad + (idx + 1) * laneH - 2, centerY - minV * yScale),
-        )
-        if (px === 0) {
-          ctx.moveTo(x, yMin)
-        } else {
-          ctx.lineTo(x, yMin)
-        }
-        if (Math.abs(yMax - yMin) > 0.5) {
-          ctx.lineTo(x, yMax)
-        }
-      }
+      traceScrollWaveform(
+        ctx,
+        buf,
+        validSamples,
+        leftPad,
+        plotW,
+        physPlotW,
+        dpr,
+        centerY,
+        yScale,
+        laneTop,
+        laneBottom,
+        laneH,
+      )
     }
-    ctx.stroke()
+
+    ctx.restore()
   }
 
-  ctx.restore() // remove clip
+  // Sweep cursor bar showing live write head cleanly
+  if (isSweep && validSamples > 0) {
+    const cursorPos = writePtr === 0 && totalWritten > 0 ? ringLen - 1 : writePtr
+    const cursorX = leftPad + (cursorPos / Math.max(1, ringLen - 1)) * plotW
+    const snappedCursorX = snapHalf(cursorX, dpr)
+    ctx.strokeStyle = isLight ? 'rgba(2, 132, 199, 0.72)' : 'rgba(56, 189, 248, 0.78)'
+    ctx.lineWidth = Math.max(hairline, 1.25)
+    ctx.beginPath()
+    ctx.moveTo(snappedCursorX, topPad)
+    ctx.lineTo(snappedCursorX, topPad + plotH)
+    ctx.stroke()
 
-  // Channel labels & filter tags on left gutter
+    // Small top pointer triangle on cursor
+    ctx.fillStyle = isLight ? '#0284c7' : '#38bdf8'
+    ctx.beginPath()
+    ctx.moveTo(cursorX - 4, topPad)
+    ctx.lineTo(cursorX + 4, topPad)
+    ctx.lineTo(cursorX, topPad + 6)
+    ctx.closePath()
+    ctx.fill()
+  }
+
+  ctx.restore() // remove plot clip
+
+  // Channel labels, filter tags & effective auto-scale on left gutter (pixel-snapped)
   ctx.textBaseline = 'middle'
   ctx.textAlign = 'right'
+  const showAutoScaleTag = scaleUv.value <= 0 && validSamples >= 2
   for (let idx = 0; idx < count; idx++) {
     const chItem = channels[startCh + idx]
     if (!chItem) continue
     const centerY = topPad + (idx + 0.5) * laneH
     const badge = formatRuleBadge(chItem.hwIndex)
     const compactLane = laneH < 28
+    const labelX = snapInt(leftPad - 8, dpr)
 
-    ctx.font = '11px ui-monospace, SFMono-Regular, monospace'
+    ctx.font = '600 11px ui-monospace, SFMono-Regular, monospace'
     ctx.fillStyle = palette[chItem.hwIndex % palette.length]
     ctx.fillText(
       `#${chItem.hwIndex + 1} ${chItem.label}`,
-      leftPad - 8,
-      compactLane ? centerY : centerY - 7,
+      labelX,
+      snapInt(compactLane ? centerY : centerY - 7, dpr),
     )
 
     if (!compactLane) {
@@ -526,17 +951,42 @@ function drawScope(): void {
         ? isLight
           ? '#d97706'
           : '#fbbf24'
-        : isLight
-          ? '#64748b'
-          : '#64748b'
-      ctx.fillText(badge.isOverride ? `• ${badge.text}` : badge.text, leftPad - 8, centerY + 7)
+        : '#64748b'
+      const scaleSuffix = showAutoScaleTag ? ` · ±${Math.round(laneRanges[idx])}µV` : ''
+      const subText = `${badge.isOverride ? '• ' : ''}${badge.text}${scaleSuffix}`
+      ctx.fillText(subText, labelX, snapInt(centerY + 7, dpr))
     }
   }
 
-  // Border around plot
+  // Crisp 1-physical-px border around plot
   ctx.strokeStyle = isLight ? '#cbd5e1' : '#1e293b'
-  ctx.lineWidth = 1
-  ctx.strokeRect(leftPad, topPad, plotW, plotH)
+  ctx.lineWidth = hairline
+  ctx.strokeRect(
+    snapHalf(leftPad, dpr),
+    snapHalf(topPad, dpr),
+    Math.round(plotW * dpr) / dpr,
+    Math.round(plotH * dpr) / dpr,
+  )
+
+  // Compact top-right scale & mode badge inside plot corner
+  const scaleTag =
+    scaleUv.value > 0 ? `±${scaleUv.value} µV` : '自动量程'
+  const metaText = `${isSweep ? '扫描' : '滚动'} · ${windowSec.value}s · ${scaleTag} · ${ringFs}Hz`
+  ctx.font = '10px ui-monospace, SFMono-Regular, monospace'
+  const textW = ctx.measureText(metaText).width
+  const pillW = Math.ceil(textW + 14)
+  const pillH = 18
+  const pillX = snapInt(leftPad + plotW - pillW - 6, dpr)
+  const pillY = snapInt(topPad + 5, dpr)
+  ctx.fillStyle = isLight ? 'rgba(248, 250, 252, 0.88)' : 'rgba(15, 23, 42, 0.82)'
+  ctx.fillRect(pillX, pillY, pillW, pillH)
+  ctx.strokeStyle = isLight ? 'rgba(203, 213, 225, 0.9)' : 'rgba(51, 65, 85, 0.85)'
+  ctx.lineWidth = hairline
+  ctx.strokeRect(snapHalf(pillX, dpr), snapHalf(pillY, dpr), pillW, pillH)
+  ctx.fillStyle = isLight ? '#475569' : '#94a3b8'
+  ctx.textAlign = 'right'
+  ctx.textBaseline = 'middle'
+  ctx.fillText(metaText, snapInt(pillX + pillW - 7, dpr), snapInt(pillY + pillH / 2, dpr))
 
   ctx.restore()
 }
@@ -565,13 +1015,7 @@ function handleCanvasClick(evt: MouseEvent): void {
 }
 
 function resizeCanvas(): void {
-  const canvas = canvasRef.value
-  const container = containerRef.value
-  if (!canvas || !container) return
-  const rect = container.getBoundingClientRect()
-  const dpr = window.devicePixelRatio || 1
-  canvas.width = Math.max(1, Math.floor(rect.width * dpr))
-  canvas.height = Math.max(1, Math.floor(rect.height * dpr))
+  syncCanvasBackingStore()
 }
 
 function normalizeNullableFreq(val: number | string | null): number | null {
@@ -657,6 +1101,7 @@ async function applyFilter(): Promise<void> {
     channel_overrides: sanitizedOverrides,
   }
   store.patchSettings({ waveform: { filter: payload } })
+  autoScaleRanges.fill(0)
   await store.updateFilter(payload)
 }
 
@@ -793,6 +1238,29 @@ onUnmounted(() => {
           <option :value="8">8</option>
           <option :value="16">16</option>
           <option :value="32">32</option>
+        </select>
+
+        <span class="tool-label">刷新</span>
+        <select
+          v-model="sweepMode"
+          class="select select-compact"
+          title="扫描模式波形静止无拖影；滚动模式连续左移"
+          @change="saveWaveformPrefs"
+        >
+          <option value="sweep">扫描 (清晰)</option>
+          <option value="scroll">滚动</option>
+        </select>
+
+        <span class="tool-label">线宽</span>
+        <select
+          v-model="lineWidthPref"
+          class="select select-compact"
+          title="波形线条粗细"
+          @change="saveWaveformPrefs"
+        >
+          <option value="thin">细</option>
+          <option value="normal">标准</option>
+          <option value="thick">粗</option>
         </select>
 
         <div v-if="totalPages > 1" class="pager">
@@ -1235,6 +1703,7 @@ onUnmounted(() => {
   flex: 1;
   min-height: 0;
   position: relative;
+  overflow: hidden;
 }
 
 .picker-bar {
@@ -1258,8 +1727,9 @@ onUnmounted(() => {
 }
 
 .scope-canvas {
+  position: absolute;
+  top: 0;
+  left: 0;
   display: block;
-  width: 100%;
-  height: 100%;
 }
 </style>

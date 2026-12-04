@@ -487,3 +487,41 @@ def test_multi_participant_concurrent_sessions_and_monitor(tmp_path: Path) -> No
     finally:
         manager.reset_to_idle()
         manager.set_paths(config_file=prev_cfg, data_dir=prev_data)
+
+
+def test_tcipa_user_data_dir_resolution_and_legacy_migration(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from backend.core import paths as tcipa_paths
+
+    monkeypatch.delenv("TCIPA_DATA_DIR", raising=False)
+
+    # Writable portable folder -> sibling user_data/
+    portable = tmp_path / "portable_tcipa"
+    portable.mkdir()
+    monkeypatch.setattr(sys, "executable", str(portable / "TCIPA-Web"))
+    assert tcipa_paths.resolve_frozen_runtime_dir() == portable.resolve() / "user_data"
+
+    # /opt/ read-only install -> ~/TCIPA-Web/user_data
+    monkeypatch.setattr(sys, "executable", "/opt/tcipa-web/TCIPA-Web")
+    assert tcipa_paths.resolve_frozen_runtime_dir() == Path.home() / "TCIPA-Web" / "user_data"
+
+    # macOS .app inside writable folder -> external sibling TCIPA-Web_data/
+    app_exe = tmp_path / "Lab" / "TCIPA-Web.app" / "Contents" / "MacOS" / "TCIPA-Web"
+    app_exe.parent.mkdir(parents=True)
+    monkeypatch.setattr(sys, "executable", str(app_exe))
+    assert tcipa_paths.resolve_frozen_runtime_dir() == (tmp_path / "Lab").resolve() / "TCIPA-Web_data"
+
+    # Safe one-time migration of legacy config.ini & data/ into user_data/
+    legacy = tmp_path / "legacy_tcipa"
+    legacy.mkdir()
+    (legacy / "config.ini").write_text("[trigger]\nmode=off\n", encoding="utf-8")
+    (legacy / "data" / "P001_张三").mkdir(parents=True)
+    (legacy / "data" / "P001_张三" / "sample.csv").write_text("a,b\n1,2\n", encoding="utf-8")
+
+    target = legacy / "user_data"
+    migrated = tcipa_paths.migrate_legacy_data_dir(target)
+    assert set(migrated) == {"config.ini", "data"}
+    assert (target / "config.ini").is_file()
+    assert (target / "data" / "P001_张三" / "sample.csv").is_file()
+    assert tcipa_paths.migrate_legacy_data_dir(target) == []

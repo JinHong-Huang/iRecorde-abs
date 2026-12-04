@@ -73,6 +73,11 @@ def main() -> None:
     parser.add_argument("--host", default="127.0.0.1", help="Bind host (use 0.0.0.0 for LAN)")
     parser.add_argument("--port", type=int, default=0, help="Port (0 = auto-select free port)")
     parser.add_argument("--no-browser", action="store_true", help="Do not open browser automatically")
+    parser.add_argument(
+        "--data-dir",
+        default=None,
+        help="Unified user data directory (contains settings.json, montages/, recordings/)",
+    )
     parser.add_argument("--recordings-dir", default=None, help="Directory for saved BDF files")
     parser.add_argument("--montages-dir", default=None, help="Directory for saved montage presets")
     parser.add_argument("--settings-file", default=None, help="Path to persisted settings.json")
@@ -80,14 +85,18 @@ def main() -> None:
 
     from web_app.backend.main import (
         app,
+        get_data_dir,
         montage_store,
         session,
+        set_data_dir,
         set_runtime_info,
         set_shutdown_hook,
         settings_store,
         sync_session_filter_from_settings,
     )
 
+    if args.data_dir:
+        set_data_dir(Path(args.data_dir))
     if args.recordings_dir:
         session.set_recordings_dir(Path(args.recordings_dir).resolve())
     if args.montages_dir:
@@ -95,6 +104,8 @@ def main() -> None:
     if args.settings_file:
         settings_store.set_settings_file(Path(args.settings_file).resolve())
         sync_session_filter_from_settings()
+
+    print(f"eConEXG Web data directory: {get_data_dir()}", flush=True)
 
     port = args.port if args.port > 0 else _find_free_port(args.host, preferred=18080)
     set_runtime_info(args.host, port)

@@ -44,12 +44,17 @@ export interface FilterConfig {
   channel_overrides: Record<string, ChannelFilterRule>
 }
 
+export type WaveformSweepMode = 'sweep' | 'scroll'
+export type WaveformLineWidth = 'thin' | 'normal' | 'thick'
+
 export interface UserSettings {
   theme: 'dark' | 'light'
   waveform: {
     window_sec: number
     scale_uv: number
     page_size: number
+    sweep_mode: WaveformSweepMode
+    line_width: WaveformLineWidth
     filter: FilterConfig
   }
   device: {
@@ -179,6 +184,7 @@ export interface HealthInfo {
   port: number | null
   lan_urls: string[]
   static_ready: boolean
+  data_dir?: string
 }
 
 export interface BinaryWaveFrame {

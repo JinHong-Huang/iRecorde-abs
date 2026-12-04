@@ -63,17 +63,28 @@ def main() -> None:
     parser.add_argument("--host", default="127.0.0.1", help="Bind host (use 0.0.0.0 for LAN)")
     parser.add_argument("--port", type=int, default=0, help="Port (0 = auto-select free port)")
     parser.add_argument("--no-browser", action="store_true", help="Do not open browser automatically")
+    parser.add_argument(
+        "--user-data-dir",
+        default=None,
+        help="Unified user data directory (contains config.ini and data/)",
+    )
     parser.add_argument("--data-dir", default=None, help="Directory for saved CSV/JSON experiment files")
     parser.add_argument("--config-file", default=None, help="Path to persisted config.ini")
     args = parser.parse_args()
 
     from backend.main import app, manager, set_shutdown_hook
 
+    if args.user_data_dir:
+        root = Path(args.user_data_dir).expanduser().resolve()
+        manager.set_paths(config_file=root / "config.ini", data_dir=root / "data")
     if args.config_file or args.data_dir:
         manager.set_paths(
             config_file=Path(args.config_file).resolve() if args.config_file else None,
             data_dir=Path(args.data_dir).resolve() if args.data_dir else None,
         )
+
+    print(f"TCIPA Web user data directory: {manager._config_file.parent}", flush=True)
+    print(f"TCIPA Web experiment data directory: {manager._data_dir}", flush=True)
 
     port = args.port if args.port > 0 else _find_free_port(args.host, preferred=18090)
     browser_host = "127.0.0.1" if args.host == "0.0.0.0" else args.host

@@ -171,6 +171,7 @@ cython_debug/
 !web_app/packaging/*.spec
 web_app/frontend/node_modules/
 web_app/backend/static/
+web_app/user_data/
 web_app/recordings/
 web_app/montages/
 web_app/settings.json
@@ -182,6 +183,7 @@ build_out/
 !tcipa/tcipa_web/packaging/*.spec
 tcipa/tcipa_web/frontend/node_modules/
 tcipa/tcipa_web/backend/static/
+tcipa/tcipa_web/user_data/
 tcipa/tcipa_web/data/
 tcipa/tcipa_web/config.ini
 tcipa/tcipa_web/.venv/

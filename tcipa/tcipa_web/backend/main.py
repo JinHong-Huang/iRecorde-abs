@@ -110,6 +110,8 @@ def api_health() -> dict[str, Any]:
         "status": "ok",
         "static_ready": (static_dir / "index.html").is_file(),
         "figure_dir_ready": FIGURE_DIR.is_dir() and RULE_IMAGE.is_file(),
+        "data_dir": str(manager._data_dir),
+        "user_data_dir": str(manager._config_file.parent),
     }
 
 

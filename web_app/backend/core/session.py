@@ -12,7 +12,12 @@ import numpy as np
 
 from ..adapters.base import BaseDeviceAdapter
 from ..adapters.registry import get_adapter_cls
-from .signal_proc import FilterConfig, StreamFilter, compute_decimation_factor
+from .signal_proc import (
+    FilterConfig,
+    StreamFilter,
+    compute_decimation_factor,
+    decimate_chunk_with_phase,
+)
 
 BINARY_HEADER_STRUCT = struct.Struct("<2sBBIIfd")
 IMPEDANCE_POLL_INTERVAL_SEC = 0.5
@@ -533,6 +538,8 @@ class AcquisitionSession:
         pending: list[np.ndarray] = []
         pending_triggers: list[tuple[int, int]] = []
         pending_samples = 0
+        decim_phase = 0
+        last_decim = 1
         last_flush = time.perf_counter()
         last_meta = time.perf_counter()
         rate_window_start = time.perf_counter()
@@ -574,12 +581,16 @@ class AcquisitionSession:
                 pending_samples += filtered.shape[0]
                 rate_window_samples += filtered.shape[0]
 
-            if pending_samples > 0 and (now - last_flush >= 0.032 or pending_samples >= 512):
+            if pending_samples > 0 and (now - last_flush >= 0.020 or pending_samples >= 512):
                 merged = np.vstack(pending) if len(pending) > 1 else pending[0]
                 pending.clear()
 
+                if decim != last_decim:
+                    decim_phase = 0
+                    last_decim = decim
+
                 if decim > 1:
-                    disp = merged[::decim]
+                    disp, decim_phase = decimate_chunk_with_phase(merged, decim, decim_phase)
                 else:
                     disp = merged
 

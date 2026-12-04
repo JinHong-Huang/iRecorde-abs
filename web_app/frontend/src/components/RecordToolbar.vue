@@ -1,11 +1,27 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { useSessionStore } from '../stores/session'
 
 const store = useSessionStore()
 
 const filename = ref('')
 const customMarker = ref('EVENT')
+const copiedDir = ref(false)
+
+const dataDir = computed(() => store.health?.data_dir || store.status.recordings_dir || '')
+
+async function copyDataDir(): Promise<void> {
+  if (!dataDir.value) return
+  try {
+    await navigator.clipboard.writeText(dataDir.value)
+    copiedDir.value = true
+    window.setTimeout(() => {
+      copiedDir.value = false
+    }, 1500)
+  } catch {
+    store.addLog(`数据目录：${dataDir.value}`)
+  }
+}
 </script>
 
 <template>
@@ -65,9 +81,18 @@ const customMarker = ref('EVENT')
       >
         {{ store.status.lsl_active ? 'LSL 推流中 (点击关闭)' : '开启 LSL 推流' }}
       </button>
-      <span v-if="store.status.bdf.active && store.status.bdf.path" class="path-tip mono">
+      <span v-if="store.status.bdf.active && store.status.bdf.path" class="path-tip mono" :title="store.status.bdf.path">
         {{ store.status.bdf.path }}
       </span>
+      <button
+        v-else-if="dataDir"
+        class="data-dir-chip mono"
+        :title="`点击复制数据目录路径：${dataDir}（更新软件时保留此文件夹即可保留设置、电极方案与录像）`"
+        @click="copyDataDir"
+      >
+        <span class="data-dir-label">{{ copiedDir ? '已复制路径' : '数据目录' }}:</span>
+        <span class="data-dir-path">{{ dataDir }}</span>
+      </button>
     </div>
   </div>
 </template>
@@ -110,5 +135,38 @@ const customMarker = ref('EVENT')
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.data-dir-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 360px;
+  padding: 3px 8px;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+  background: var(--bg-input);
+  color: var(--text-secondary);
+  font-size: 11px;
+  cursor: pointer;
+  transition: border-color 0.15s ease, color 0.15s ease;
+}
+
+.data-dir-chip:hover {
+  border-color: var(--accent);
+  color: var(--text-primary);
+}
+
+.data-dir-label {
+  flex-shrink: 0;
+  color: var(--text-muted);
+}
+
+.data-dir-path {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  direction: rtl;
+  text-align: left;
 }
 </style>
