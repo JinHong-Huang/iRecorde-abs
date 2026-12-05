@@ -123,21 +123,21 @@ def validate_channel_layout(
         hw_index = int(item["hw_index"])
         if hw_index < 0 or hw_index >= max_channels:
             raise ValueError(
-                f"Channel slot #{hw_index + 1} is out of range for {max_channels}-channel device."
+                f"Channel slot #{hw_index} is out of range for {max_channels}-channel device (0..{max_channels - 1})."
             )
         if hw_index in by_idx:
-            raise ValueError(f"Duplicate hardware channel index: #{hw_index + 1}.")
+            raise ValueError(f"Duplicate hardware channel index: #{hw_index}.")
         enabled = bool(item.get("enabled", True))
         label = str(item.get("label", "")).strip()
         if enabled:
             if not label:
-                raise ValueError(f"Enabled channel #{hw_index + 1} must have an electrode name.")
+                raise ValueError(f"Enabled channel #{hw_index} must have an electrode name.")
             enabled_count += 1
         elif not label:
             label = (
                 fallback_labels[hw_index]
                 if fallback_labels and hw_index < len(fallback_labels)
-                else f"CH{hw_index + 1}"
+                else f"CH{hw_index}"
             )
         by_idx[hw_index] = {"hw_index": hw_index, "label": label, "enabled": enabled}
 
@@ -156,7 +156,7 @@ def validate_channel_layout(
             default_lbl = (
                 fallback_labels[idx]
                 if fallback_labels and idx < len(fallback_labels)
-                else f"CH{idx + 1}"
+                else f"CH{idx}"
             )
             normalized.append({"hw_index": idx, "label": default_lbl, "enabled": False})
     return normalized

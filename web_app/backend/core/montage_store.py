@@ -135,10 +135,10 @@ def _validate_slots(channels: list[dict[str, Any]], max_channels: int) -> list[C
         label = str(item.get("label", "")).strip()
         if enabled:
             if not label:
-                raise ValueError(f"Enabled channel #{hw_index + 1} must have a non-empty electrode label.")
+                raise ValueError(f"Enabled channel #{hw_index} must have a non-empty electrode label.")
             enabled_count += 1
         elif not label:
-            label = f"CH{hw_index + 1}"
+            label = f"CH{hw_index}"
 
         normalized.append({"hw_index": hw_index, "label": label, "enabled": enabled})
 

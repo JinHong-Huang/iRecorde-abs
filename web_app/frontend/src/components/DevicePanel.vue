@@ -1,8 +1,10 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
+import { useI18n } from '../i18n'
 import { useSessionStore } from '../stores/session'
 
 const store = useSessionStore()
+const { L } = useI18n()
 
 const emit = defineEmits<{
   (e: 'navigate', tab: 'wave' | 'layout' | 'impedance'): void
@@ -131,7 +133,7 @@ async function handleStartImpedance() {
 <template>
   <div class="device-panel">
     <div class="section">
-      <label class="field-label">设备类型</label>
+      <label class="field-label">{{ L('设备类型', 'Device Type') }}</label>
       <select
         v-model="selectedKey"
         class="select"
@@ -149,7 +151,7 @@ async function handleStartImpedance() {
     </div>
 
     <div v-if="subtypeOptions.length > 1" class="section">
-      <label class="field-label">型号 / 通道规格</label>
+      <label class="field-label">{{ L('型号 / 通道规格', 'Model / Channels') }}</label>
       <select
         v-model="selectedSubtype"
         class="select"
@@ -159,14 +161,14 @@ async function handleStartImpedance() {
         <option v-for="sub in subtypeOptions" :key="sub" :value="sub">
           {{ sub }}
           <template v-if="selectedCap?.windows_only_subtypes.includes(sub)">
-            (仅 Windows)
+            {{ L('(仅 Windows)', '(Windows Only)') }}
           </template>
         </option>
       </select>
     </div>
 
     <div class="section">
-      <label class="field-label">采样率 (Hz)</label>
+      <label class="field-label">{{ L('采样率 (Hz)', 'Sample Rate (Hz)') }}</label>
       <select
         v-model.number="selectedFs"
         class="select"
@@ -181,13 +183,13 @@ async function handleStartImpedance() {
 
     <div v-if="selectedCap?.supports_scan" class="section">
       <div class="row-between">
-        <label class="field-label">扫描目标设备</label>
+        <label class="field-label">{{ L('扫描目标设备', 'Target Device') }}</label>
         <button
           class="btn btn-sm"
           :disabled="store.isConnected || store.scanning || store.busy || isWindowsOnlyBlocked"
           @click="handleScan"
         >
-          {{ store.scanning ? '扫描中...' : '扫描设备' }}
+          {{ store.scanning ? L('扫描中...', 'Scanning...') : L('扫描设备', 'Scan') }}
         </button>
       </div>
       <select
@@ -195,7 +197,7 @@ async function handleStartImpedance() {
         class="select"
         :disabled="store.isConnected || store.busy"
       >
-        <option value="">自动选择首个可用设备</option>
+        <option value="">{{ L('自动选择首个可用设备', 'Auto-select first available device') }}</option>
         <option v-for="item in store.scanResults" :key="item.id" :value="item.id">
           {{ item.label }}
         </option>
@@ -203,19 +205,24 @@ async function handleStartImpedance() {
     </div>
 
     <div class="section">
-      <label class="field-label">手动指定地址 / 串口 (可选)</label>
+      <label class="field-label">{{ L('手动指定地址 / 串口 (可选)', 'Manual Address / Port (Optional)') }}</label>
       <input
         v-model="manualTarget"
         type="text"
         class="input"
-        placeholder="如 /dev/ttyUSB0, COM3, iRe-E4A793"
+        :placeholder="L('如 /dev/ttyUSB0, COM3, iRe-E4A793', 'e.g. /dev/ttyUSB0, COM3, iRe-E4A793')"
         :disabled="store.isConnected || store.busy"
         @change="saveDevicePrefs"
       />
     </div>
 
     <div v-if="isWindowsOnlyBlocked" class="warn-box">
-      当前系统为 {{ store.catalog.host_os }}，{{ selectedSubtype }} 仅支持 Windows 蓝牙协议。
+      {{
+        L(
+          `当前系统为 ${store.catalog.host_os}，${selectedSubtype} 仅支持 Windows 蓝牙协议。`,
+          `Current OS is ${store.catalog.host_os}; ${selectedSubtype} only supports Windows Bluetooth protocol.`,
+        )
+      }}
     </div>
 
     <div v-else-if="selectedCap?.notes" class="hint-box">
@@ -229,7 +236,7 @@ async function handleStartImpedance() {
         :disabled="store.busy || isWindowsOnlyBlocked"
         @click="handleConnect"
       >
-        {{ store.busy ? '连接中...' : '连接设备' }}
+        {{ store.busy ? L('连接中...', 'Connecting...') : L('连接设备', 'Connect Device') }}
       </button>
       <button
         v-else
@@ -237,12 +244,12 @@ async function handleStartImpedance() {
         :disabled="store.busy"
         @click="store.disconnectDevice()"
       >
-        断开连接
+        {{ L('断开连接', 'Disconnect') }}
       </button>
     </div>
 
     <div v-if="store.isConnected" class="card control-card">
-      <div class="field-label" style="margin-bottom: 8px">采集模式控制</div>
+      <div class="field-label" style="margin-bottom: 8px">{{ L('采集模式控制', 'Acquisition Mode') }}</div>
       <div class="actions-grid">
         <button
           v-if="!store.isSignal"
@@ -250,7 +257,7 @@ async function handleStartImpedance() {
           :disabled="store.busy"
           @click="handleStartAcquisition"
         >
-          开始信号采集
+          {{ L('开始信号采集', 'Start Acquisition') }}
         </button>
         <button
           v-else
@@ -258,7 +265,7 @@ async function handleStartImpedance() {
           :disabled="store.busy"
           @click="store.stopAcquisition()"
         >
-          停止采集
+          {{ L('停止采集', 'Stop Acquisition') }}
         </button>
 
         <template v-if="store.status.capabilities?.supports_impedance">
@@ -268,7 +275,7 @@ async function handleStartImpedance() {
             :disabled="store.busy"
             @click="handleStartImpedance"
           >
-            开始阻抗检测
+            {{ L('开始阻抗检测', 'Start Impedance') }}
           </button>
           <button
             v-else
@@ -276,7 +283,7 @@ async function handleStartImpedance() {
             :disabled="store.busy"
             @click="store.stopImpedance()"
           >
-            停止阻抗检测
+            {{ L('停止阻抗检测', 'Stop Impedance') }}
           </button>
         </template>
 
@@ -286,7 +293,7 @@ async function handleStartImpedance() {
           :disabled="store.busy"
           @click="store.runExtraAction('shock_band')"
         >
-          触发臂环震动
+          {{ L('触发臂环震动', 'Vibrate Armband') }}
         </button>
       </div>
     </div>

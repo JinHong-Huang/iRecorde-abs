@@ -1,13 +1,16 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import {
   api,
   type MetaOptions,
   type ParticipantForm,
-  type PortItem,
   type SessionConfig,
+  type TriggerEvent,
   type TriggerStatus,
 } from '../api/client'
+import { useI18n } from '../i18n'
+
+const { locale, L } = useI18n()
 
 const props = defineProps<{
   meta: MetaOptions | null
@@ -19,9 +22,14 @@ const emit = defineEmits<{
   (e: 'started', payload: { sessionId: string; participant: ParticipantForm; config: SessionConfig }): void
   (e: 'configSaved', cfg: SessionConfig): void
   (e: 'triggerUpdated', st: TriggerStatus): void
-  (e: 'openMonitor'): void
+  (e: 'openMonitor', tab?: 'monitor' | 'settings'): void
   (e: 'openGuide', cfg: SessionConfig): void
 }>()
+
+const DEFAULT_VISION_ZH = '正常或矫正正常'
+const DEFAULT_VISION_EN = 'Normal or corrected-to-normal'
+const DEMO_NAME_ZH = '测试被试'
+const DEMO_NAME_EN = 'Test Subject'
 
 const participant = ref<ParticipantForm>({
   identity_type: '学生证',
@@ -30,95 +38,197 @@ const participant = ref<ParticipantForm>({
   age: 20,
   gender: '男',
   infection_history: '否',
-  vision: '正常或矫正正常',
+  vision: L(DEFAULT_VISION_ZH, DEFAULT_VISION_EN),
 })
 
-const config = ref<SessionConfig>(JSON.parse(JSON.stringify(props.initialConfig)) as SessionConfig)
-const customDuration = ref('')
-const durationChoice = ref(900)
-const ports = ref<PortItem[]>([])
+watch(locale, (next) => {
+  if (participant.value.vision === DEFAULT_VISION_ZH && next === 'en') {
+    participant.value.vision = DEFAULT_VISION_EN
+  } else if (participant.value.vision === DEFAULT_VISION_EN && next === 'zh') {
+    participant.value.vision = DEFAULT_VISION_ZH
+  }
+  if (participant.value.name === DEMO_NAME_ZH && next === 'en') {
+    participant.value.name = DEMO_NAME_EN
+  } else if (participant.value.name === DEMO_NAME_EN && next === 'zh') {
+    participant.value.name = DEMO_NAME_ZH
+  }
+})
+
 const errorMsg = ref<string | null>(null)
 const triggerBusy = ref(false)
 const testCode = ref(1)
-const testResult = ref<string | null>(null)
+const lastTestEvent = ref<TriggerEvent | null>(null)
 const busy = ref(false)
+const isFullscreen = ref(false)
 
-watch(
-  () => props.initialConfig,
-  (val) => {
-    config.value = JSON.parse(JSON.stringify(val)) as SessionConfig
-    const presets = props.meta?.options.durations ?? [300, 600, 900, 1200, 1800]
-    if (presets.includes(val.duration_seconds)) {
-      durationChoice.value = val.duration_seconds
-      customDuration.value = ''
-    } else {
-      durationChoice.value = -1
-      customDuration.value = String(val.duration_seconds)
+const canFullscreen = computed(() => {
+  if (typeof document === 'undefined') return false
+  const el = document.documentElement as HTMLElement & {
+    webkitRequestFullscreen?: () => Promise<void> | void
+  }
+  return Boolean(el?.requestFullscreen || el?.webkitRequestFullscreen)
+})
+
+function syncFullscreenState(): void {
+  if (typeof document === 'undefined') return
+  const doc = document as Document & { webkitFullscreenElement?: Element | null }
+  isFullscreen.value = Boolean(doc.fullscreenElement || doc.webkitFullscreenElement)
+}
+
+async function toggleFullscreen(): Promise<void> {
+  if (typeof document === 'undefined') return
+  const doc = document as Document & {
+    webkitFullscreenElement?: Element | null
+    webkitExitFullscreen?: () => Promise<void> | void
+  }
+  const el = document.documentElement as HTMLElement & {
+    webkitRequestFullscreen?: () => Promise<void> | void
+  }
+  try {
+    if (!doc.fullscreenElement && !doc.webkitFullscreenElement) {
+      if (el.requestFullscreen) {
+        await el.requestFullscreen()
+      } else if (el.webkitRequestFullscreen) {
+        await el.webkitRequestFullscreen()
+      }
+    } else if (doc.exitFullscreen) {
+      await doc.exitFullscreen()
+    } else if (doc.webkitExitFullscreen) {
+      await doc.webkitExitFullscreen()
     }
-  },
-  { immediate: true },
-)
+  } catch {
+    // ignore fullscreen permission errors
+  } finally {
+    syncFullscreenState()
+  }
+}
 
+onMounted(() => {
+  syncFullscreenState()
+  document.addEventListener('fullscreenchange', syncFullscreenState)
+  document.addEventListener('webkitfullscreenchange', syncFullscreenState)
+})
+
+onUnmounted(() => {
+  document.removeEventListener('fullscreenchange', syncFullscreenState)
+  document.removeEventListener('webkitfullscreenchange', syncFullscreenState)
+})
+
+const config = computed(() => props.initialConfig)
+const triggerEnabled = computed(() => config.value.trigger.mode !== 'off')
 const isIdCard = computed(() => participant.value.identity_type === '身份证')
 
-function resolvedDuration(): number {
-  if (durationChoice.value > 0) return durationChoice.value
-  const n = Number(customDuration.value.trim())
-  return Number.isInteger(n) && n > 0 ? n : config.value.duration_seconds
+const formattedDuration = computed(() => {
+  const sec = config.value.duration_seconds
+  if (sec % 60 === 0 && sec >= 60) {
+    const mins = sec / 60
+    return L(`${mins} 分钟`, `${mins} min`)
+  }
+  return L(`${sec} 秒`, `${sec}s`)
+})
+
+const triggerModeLabel = computed(() => {
+  switch (config.value.trigger.mode) {
+    case 'wireless':
+      return L('无线打标盒 (FTDI)', 'Wireless TriggerBox')
+    case 'wired':
+      return L('有线打标盒 (STM32)', 'Wired TriggerBox')
+    case 'http_relay':
+      return L('HTTP 转发 (eConEXG)', 'HTTP Relay (eConEXG)')
+    default:
+      return L('已关闭', 'Off')
+  }
+})
+
+const triggerStrategyLabel = computed(() => {
+  switch (config.value.trigger.strategy) {
+    case 'stimulus':
+      return L('仅刺激呈现', 'Stimulus Onset')
+    case 'response':
+      return L('仅作答结果', 'Response Only')
+    case 'both':
+      return L('呈现 + 作答', 'Onset + Response')
+    default:
+      return config.value.trigger.strategy
+  }
+})
+
+const testResult = computed<string | null>(() => {
+  const ev = lastTestEvent.value
+  if (!ev) return null
+  if (ev.status === 'sent') {
+    return L(
+      `发送成功: 码=${ev.code} (${ev.latency_ms} ms)`,
+      `Sent OK: Code=${ev.code} (${ev.latency_ms} ms)`,
+    )
+  }
+  return L(
+    `状态: ${ev.status} ${ev.error ?? ''}`.trim(),
+    `Status: ${ev.status} ${ev.error ?? ''}`.trim(),
+  )
+})
+
+function identityTypeLabel(value: string): string {
+  switch (value) {
+    case '学生证':
+      return L('学生证', 'Student ID')
+    case '身份证':
+      return L('身份证', 'National ID')
+    case '驾驶证':
+      return L('驾驶证', "Driver's License")
+    case '士兵证':
+      return L('士兵证', 'Military ID')
+    case '护照':
+      return L('护照', 'Passport')
+    default:
+      return value
+  }
+}
+
+function genderLabel(value: string): string {
+  switch (value) {
+    case '男':
+      return L('男', 'Male')
+    case '女':
+      return L('女', 'Female')
+    case '其他':
+      return L('其他', 'Other')
+    default:
+      return value
+  }
+}
+
+function infectionLabel(value: string): string {
+  switch (value) {
+    case '否':
+      return L('否', 'No')
+    case '是':
+      return L('是', 'Yes')
+    case '不详':
+      return L('不详', 'Unknown')
+    case '无':
+      return L('无', 'None')
+    default:
+      return value
+  }
 }
 
 function fillDemoParticipant(): void {
   participant.value = {
     identity_type: '学生证',
     participant_id: 'TEST001',
-    name: '测试被试',
+    name: L(DEMO_NAME_ZH, DEMO_NAME_EN),
     age: 22,
     gender: '男',
     infection_history: '否',
-    vision: '正常或矫正正常',
-  }
-}
-
-async function refreshPorts(): Promise<void> {
-  try {
-    const res = await api.triggerPorts()
-    ports.value = res.ports
-    if (config.value.trigger.mode === 'wireless' && !config.value.trigger.port) {
-      const preferred = res.ports.find((p) => p.hint === 'wireless')
-      if (preferred) config.value.trigger.port = preferred.id
-    }
-  } catch {
-    ports.value = []
-  }
-}
-
-async function handleSaveConfig(): Promise<void> {
-  errorMsg.value = null
-  try {
-    config.value.duration_seconds = resolvedDuration()
-    const res = await api.saveConfig(config.value)
-    config.value = res.config
-    emit('configSaved', res.config)
-  } catch (err) {
-    errorMsg.value = (err as Error).message
-  }
-}
-
-async function handleResetConfig(): Promise<void> {
-  errorMsg.value = null
-  try {
-    const res = await api.resetConfig()
-    config.value = res.config
-    emit('configSaved', res.config)
-  } catch (err) {
-    errorMsg.value = (err as Error).message
+    vision: L(DEFAULT_VISION_ZH, DEFAULT_VISION_EN),
   }
 }
 
 async function handleConnectTrigger(): Promise<void> {
   triggerBusy.value = true
   errorMsg.value = null
-  testResult.value = null
+  lastTestEvent.value = null
   try {
     const st = await api.triggerConnect(config.value.trigger)
     emit('triggerUpdated', st)
@@ -140,15 +250,12 @@ async function handleDisconnectTrigger(): Promise<void> {
 }
 
 async function handleTestTrigger(): Promise<void> {
-  testResult.value = null
+  lastTestEvent.value = null
   errorMsg.value = null
   try {
     const res = await api.triggerTest(testCode.value, 'setup_test')
     emit('triggerUpdated', res.status)
-    testResult.value =
-      res.event.status === 'sent'
-        ? `发送成功: 码=${res.event.code} (${res.event.latency_ms} ms)`
-        : `状态: ${res.event.status} ${res.event.error ?? ''}`
+    lastTestEvent.value = res.event
   } catch (err) {
     errorMsg.value = (err as Error).message
   }
@@ -158,16 +265,25 @@ async function handleStart(): Promise<void> {
   errorMsg.value = null
   busy.value = true
   try {
-    config.value.duration_seconds = resolvedDuration()
-    if (config.value.trigger.mode !== 'off' && !props.triggerStatus.connected) {
-      const st = await api.triggerConnect(config.value.trigger)
-      emit('triggerUpdated', st)
+    // Always sync latest backend config set by experimenter in /monitor
+    const cfgRes = await api.getConfig()
+    const liveCfg = cfgRes.config
+    emit('configSaved', liveCfg)
+
+    if (liveCfg.trigger.mode !== 'off') {
+      const liveTrig = await api.triggerStatus()
+      emit('triggerUpdated', liveTrig)
+      if (!liveTrig.connected) {
+        const st = await api.triggerConnect(liveCfg.trigger)
+        emit('triggerUpdated', st)
+      }
     }
-    const startedSnap = await api.startSession(participant.value, config.value)
+
+    const startedSnap = await api.startSession(participant.value)
     emit('started', {
       sessionId: startedSnap.session_id,
       participant: participant.value,
-      config: config.value,
+      config: startedSnap.config,
     })
   } catch (err) {
     errorMsg.value = (err as Error).message
@@ -175,66 +291,91 @@ async function handleStart(): Promise<void> {
     busy.value = false
   }
 }
-
-onMounted(() => {
-  void refreshPorts()
-})
 </script>
 
 <template>
-  <div class="setup-shell">
+  <div class="setup-shell" :class="{ 'single-col-shell': !triggerEnabled }">
     <div class="flow-banner card">
       <div class="flow-steps">
-        <span class="flow-title">主试流程</span>
-        <span class="flow-step"><strong>①</strong> 填写被试与实验参数</span>
-        <span class="flow-arrow">→</span>
-        <span class="flow-step"><strong>②</strong> 连接硬件打标（可选）</span>
-        <span class="flow-arrow">→</span>
-        <span class="flow-step"><strong>③</strong> 给被试讲解规则并开始</span>
+        <span class="flow-title">{{ L('实验流程', 'Session Flow') }}</span>
+        <span class="flow-step"><strong>①</strong> {{ L('填写被试信息', 'Enter participant info') }}</span>
+        <template v-if="triggerEnabled">
+          <span class="flow-arrow">→</span>
+          <span class="flow-step"><strong>②</strong> {{ L('确认硬件打标连接', 'Verify TriggerBox') }}</span>
+          <span class="flow-arrow">→</span>
+          <span class="flow-step"><strong>③</strong> {{ L('1:1 仿真试做并开始', '1:1 practice & begin') }}</span>
+        </template>
+        <template v-else>
+          <span class="flow-arrow">→</span>
+          <span class="flow-step"><strong>②</strong> {{ L('1:1 仿真试做', '1:1 practice') }}</span>
+          <span class="flow-arrow">→</span>
+          <span class="flow-step"><strong>③</strong> {{ L('开始正式实验', 'Start formal test') }}</span>
+        </template>
       </div>
       <button
         class="btn btn-sm flow-btn"
         type="button"
         @click="emit('openGuide', config)"
       >
-        预览 3 步答题指引
+        {{ L('预览 1:1 仿真试做', 'Preview 1:1 Practice') }}
       </button>
     </div>
 
     <div v-if="errorMsg" class="alert-err">{{ errorMsg }}</div>
 
-    <div class="setup-grid">
+    <div class="setup-grid" :class="{ 'is-single': !triggerEnabled }">
       <div class="left-col">
         <section class="card">
           <div class="card-head">
-            <h2>1. 被试信息</h2>
-            <button class="btn btn-sm" type="button" @click="fillDemoParticipant">
-              快速填入测试信息
-            </button>
+            <h2>{{ L('被试信息登记', 'Participant Info') }}</h2>
+            <div class="card-head-actions">
+              <button
+                v-if="canFullscreen"
+                class="btn btn-sm"
+                :class="{ 'btn-fs-active': isFullscreen }"
+                type="button"
+                @click="toggleFullscreen"
+              >
+                {{ isFullscreen ? L('退出全屏', 'Exit Fullscreen') : L('进入全屏', 'Enter Fullscreen') }}
+              </button>
+              <button class="btn btn-sm" type="button" @click="fillDemoParticipant">
+                {{ L('快速填入测试信息', 'Fill Demo Data') }}
+              </button>
+            </div>
           </div>
           <div class="form-grid">
             <div>
-              <label class="field-label">证件类型</label>
+              <label class="field-label">{{ L('证件类型', 'ID Type') }}</label>
               <select v-model="participant.identity_type" class="select">
                 <option
                   v-for="item in meta?.options.identity_types ?? ['学生证', '身份证', '驾驶证', '士兵证', '护照']"
                   :key="item"
                   :value="item"
                 >
-                  {{ item }}
+                  {{ identityTypeLabel(item) }}
                 </option>
               </select>
             </div>
             <div>
-              <label class="field-label">证件号 / 学号 *</label>
-              <input v-model="participant.participant_id" class="input" placeholder="如 P001 或 18位身份证" />
+              <label class="field-label">{{ L('证件号 / 学号 *', 'ID / Student No. *') }}</label>
+              <input
+                v-model="participant.participant_id"
+                class="input"
+                :placeholder="L('如 P001 或 18位身份证', 'e.g. P001 or 18-digit ID')"
+              />
             </div>
             <div>
-              <label class="field-label">姓名 *</label>
-              <input v-model="participant.name" class="input" placeholder="请输入姓名" />
+              <label class="field-label">{{ L('姓名 *', 'Name *') }}</label>
+              <input
+                v-model="participant.name"
+                class="input"
+                :placeholder="L('请输入姓名', 'Enter full name')"
+              />
             </div>
             <div>
-              <label class="field-label">年龄 (6–100){{ isIdCard ? ' [身份证自动识别]' : '' }}</label>
+              <label class="field-label">
+                {{ L('年龄 (6–100)', 'Age (6–100)') }}{{ isIdCard ? L(' [身份证自动识别]', ' [Auto from ID]') : '' }}
+              </label>
               <input
                 v-model.number="participant.age"
                 type="number"
@@ -245,212 +386,121 @@ onMounted(() => {
               />
             </div>
             <div>
-              <label class="field-label">性别{{ isIdCard ? ' [自动识别]' : '' }}</label>
+              <label class="field-label">
+                {{ L('性别', 'Gender') }}{{ isIdCard ? L(' [自动识别]', ' [Auto]') : '' }}
+              </label>
               <select v-model="participant.gender" class="select" :disabled="isIdCard">
                 <option
                   v-for="g in meta?.options.genders ?? ['男', '女', '其他']"
                   :key="g"
                   :value="g"
                 >
-                  {{ g }}
+                  {{ genderLabel(g) }}
                 </option>
               </select>
             </div>
             <div>
-              <label class="field-label">曾感染新冠</label>
+              <label class="field-label">{{ L('曾感染新冠', 'COVID-19 History') }}</label>
               <select v-model="participant.infection_history" class="select">
                 <option
                   v-for="opt in meta?.options.infection_options ?? ['否', '是', '不详']"
                   :key="opt"
                   :value="opt"
                 >
-                  {{ opt }}
+                  {{ infectionLabel(opt) }}
                 </option>
               </select>
             </div>
             <div class="span-2">
-              <label class="field-label">视力情况 *</label>
-              <input v-model="participant.vision" class="input" placeholder="如 正常或矫正正常" />
+              <label class="field-label">{{ L('视力情况 *', 'Vision *') }}</label>
+              <input
+                v-model="participant.vision"
+                class="input"
+                :placeholder="L('如 正常或矫正正常', 'e.g. Normal or corrected-to-normal')"
+              />
             </div>
+          </div>
+
+          <div class="active-cfg-bar">
+            <div class="cfg-chips">
+              <span class="cfg-label">{{ L('当前实验配置：', 'Active Setup:') }}</span>
+              <span class="cfg-chip mono">{{ config.rows }}×{{ config.columns }}</span>
+              <span class="cfg-chip mono">{{ config.symbol_type }}</span>
+              <span class="cfg-chip mono">{{ config.difficulty }}</span>
+              <span class="cfg-chip">{{ formattedDuration }}</span>
+              <span class="cfg-chip">
+                {{ config.input_mode === 'KEYBOARD' ? L('键盘作答', 'Keyboard') : L('按钮作答', 'Buttons') }}
+              </span>
+            </div>
+            <button
+              class="btn-link"
+              type="button"
+              @click="emit('openMonitor', 'settings')"
+            >
+              {{ L('后台修改参数 →', 'Admin Settings →') }}
+            </button>
           </div>
         </section>
 
-        <section class="card">
-          <div class="card-head">
-            <h2>2. 实验参数设置</h2>
-            <div class="btn-row">
-              <button class="btn btn-sm" type="button" @click="handleSaveConfig">保存默认配置</button>
-              <button class="btn btn-sm" type="button" @click="handleResetConfig">恢复默认</button>
-            </div>
-          </div>
-          <div class="form-grid">
-            <div>
-              <label class="field-label">矩阵行数</label>
-              <select v-model.number="config.rows" class="select">
-                <option v-for="r in meta?.options.rows ?? [4, 6, 8, 10]" :key="r" :value="r">{{ r }} 行</option>
-              </select>
-            </div>
-            <div>
-              <label class="field-label">矩阵列数</label>
-              <select v-model.number="config.columns" class="select">
-                <option v-for="c in meta?.options.columns ?? [10, 15, 20, 25]" :key="c" :value="c">{{ c }} 列</option>
-              </select>
-            </div>
-            <div>
-              <label class="field-label">图元类型</label>
-              <select v-model="config.symbol_type" class="select">
-                <option v-for="st in meta?.options.symbol_types ?? ['3G-808', 'cauc', 'cvam', 'cistercian']" :key="st" :value="st">
-                  {{ st }}
-                </option>
-              </select>
-            </div>
-            <div>
-              <label class="field-label">普通图元数量</label>
-              <select v-model.number="config.figure_count" class="select">
-                <option v-for="fc in meta?.options.figure_counts ?? [3, 4, 5, 6, 7, 8]" :key="fc" :value="fc">
-                  {{ fc }} 个
-                </option>
-              </select>
-            </div>
-            <div>
-              <label class="field-label">难度</label>
-              <select v-model="config.difficulty" class="select">
-                <option value="EASY">EASY（全局共用规则）</option>
-                <option value="HARD">HARD（每行独立规则）</option>
-              </select>
-            </div>
-            <div>
-              <label class="field-label">序列来源</label>
-              <select v-model="config.sequence_source" class="select">
-                <option value="SIMULATOR">SIMULATOR（Kuiper 随机）</option>
-                <option value="EXAMINE">EXAMINE（固定考题表）</option>
-              </select>
-            </div>
-            <div>
-              <label class="field-label">测试时长</label>
-              <select v-model.number="durationChoice" class="select">
-                <option v-for="d in meta?.options.durations ?? [300, 600, 900, 1200, 1800]" :key="d" :value="d">
-                  {{ d }} 秒（{{ Math.round(d / 60) }} 分钟）
-                </option>
-                <option :value="-1">自定义时长（秒）</option>
-              </select>
-            </div>
-            <div v-if="durationChoice === -1">
-              <label class="field-label">自定义秒数</label>
-              <input v-model="customDuration" type="number" min="5" class="input" placeholder="例如 60" />
-            </div>
-            <div v-else>
-              <label class="field-label">随机种子 (可选)</label>
-              <input v-model.number="config.seed" type="number" class="input" placeholder="留空每次随机" />
-            </div>
-            <div>
-              <label class="field-label">作答方式</label>
-              <select v-model="config.input_mode" class="select">
-                <option value="KEYBOARD">键盘（J=Ignore, K=Yes, L=No）</option>
-                <option value="BUTTON">屏幕按钮（触屏 / 鼠标）</option>
-              </select>
-            </div>
-            <div>
-              <label class="field-label">按钮排列（按钮模式）</label>
-              <select
-                v-model="config.button_layout"
-                class="select"
-                :disabled="config.input_mode !== 'BUTTON'"
-              >
-                <option value="ROW">一行三列</option>
-                <option value="TRIANGLE">等边三角形</option>
-              </select>
-            </div>
-            <div>
-              <label class="field-label">Hurst 拟合方式</label>
-              <select v-model="config.hurst_fit_method" class="select">
-                <option value="L2">L2（最小二乘，默认）</option>
-                <option value="L1">L1（最小绝对偏差）</option>
-              </select>
-            </div>
+        <section v-if="!triggerEnabled" class="card launch-card">
+          <div class="launch-actions">
+            <button
+              class="btn btn-primary start-btn"
+              type="button"
+              :disabled="busy"
+              @click="handleStart"
+            >
+              {{ busy ? L('正在初始化实验…', 'Initializing session...') : L('进入 1:1 仿真试做 →', 'Proceed to 1:1 Practice →') }}
+            </button>
           </div>
         </section>
       </div>
 
-      <div class="right-col">
+      <div v-if="triggerEnabled" class="right-col">
         <section class="card">
           <div class="card-head">
-            <h2>3. 硬件打标（TriggerBox）</h2>
+            <h2>{{ L('硬件打标（TriggerBox）', 'Hardware Trigger (TriggerBox)') }}</h2>
             <span
               class="pill"
               :class="triggerStatus.connected ? 'pill-ok' : 'pill-off'"
             >
-              {{ triggerStatus.connected ? `已连接 (${triggerStatus.mode})` : '未连接' }}
+              {{
+                triggerStatus.connected
+                  ? L(`已连接 (${triggerStatus.mode})`, `Connected (${triggerStatus.mode})`)
+                  : L('未连接', 'Disconnected')
+              }}
             </span>
           </div>
 
-          <div class="trigger-form">
-            <div>
-              <label class="field-label">打标通道</label>
-              <select v-model="config.trigger.mode" class="select">
-                <option value="off">关闭（仅纯行为实验 / 记录逻辑码）</option>
-                <option value="wireless">无线打标盒直连（FTDI 0403:6001）</option>
-                <option value="wired">有线打标盒直连（STM32 0483:5740）</option>
-                <option value="http_relay">HTTP 转发至 eConEXG Web（免抢串口）</option>
-              </select>
+          <div class="trigger-summary">
+            <div class="ts-row">
+              <span class="ts-k">{{ L('打标通道', 'Channel') }}</span>
+              <strong class="ts-v">{{ triggerModeLabel }}</strong>
             </div>
-
-            <div v-if="config.trigger.mode === 'wireless' || config.trigger.mode === 'wired'">
-              <div class="row-between">
-                <label class="field-label">串口选择</label>
-                <button class="btn btn-sm" type="button" @click="refreshPorts">刷新串口</button>
-              </div>
-              <select v-model="config.trigger.port" class="select">
-                <option value="">自动识别匹配硬件</option>
-                <option v-for="p in ports" :key="p.id" :value="p.id">
-                  {{ p.label }}
-                </option>
-              </select>
+            <div v-if="config.trigger.mode === 'http_relay'" class="ts-row">
+              <span class="ts-k">{{ L('转发地址', 'Relay URL') }}</span>
+              <span class="ts-v mono">{{ config.trigger.relay_url }}</span>
             </div>
-
-            <div v-if="config.trigger.mode === 'http_relay'">
-              <label class="field-label">eConEXG Web Console 地址</label>
-              <input v-model="config.trigger.relay_url" class="input mono" placeholder="http://127.0.0.1:18080" />
+            <div v-else-if="triggerStatus.port || config.trigger.port" class="ts-row">
+              <span class="ts-k">{{ L('串口', 'Port') }}</span>
+              <span class="ts-v mono">{{ triggerStatus.port || config.trigger.port }}</span>
             </div>
-
-            <div>
-              <label class="field-label">打标时机策略</label>
-              <select v-model="config.trigger.strategy" class="select">
-                <option value="stimulus">仅刺激呈现打标（I=10, Y=11, N=12 · 推荐 ERP）</option>
-                <option value="response">仅作答结果打标（对21-23 / 错31-33）</option>
-                <option value="both">双打标（呈现 + 作答；无线间隔 &lt;55ms 自动保护）</option>
-              </select>
+            <div class="ts-row">
+              <span class="ts-k">{{ L('打标策略', 'Strategy') }}</span>
+              <span class="ts-v">{{ triggerStrategyLabel }}</span>
             </div>
+          </div>
 
-            <div class="row-2">
-              <div>
-                <label class="field-label">无线最小保护间隔 (ms)</label>
-                <input
-                  v-model.number="config.trigger.min_interval_ms"
-                  type="number"
-                  min="0"
-                  max="1000"
-                  class="input mono"
-                />
-              </div>
-              <div>
-                <label class="field-label">事件码映射（避开保留码 13）</label>
-                <div class="code-tip mono">
-                  开始:1 · 翻页:2 · 结束:250 · 中止:251<br />
-                  呈现 I/Y/N: 10/11/12 · 正确:21-23 · 错误:31-33
-                </div>
-              </div>
-            </div>
-
+          <div class="trigger-controls">
             <div class="btn-row">
               <button
                 v-if="!triggerStatus.connected"
                 class="btn btn-primary"
                 type="button"
-                :disabled="triggerBusy || config.trigger.mode === 'off'"
+                :disabled="triggerBusy"
                 @click="handleConnectTrigger"
               >
-                {{ triggerBusy ? '连接中...' : '连接打标设备' }}
+                {{ triggerBusy ? L('连接中...', 'Connecting...') : L('连接打标设备', 'Connect Trigger') }}
               </button>
               <button
                 v-else
@@ -459,7 +509,7 @@ onMounted(() => {
                 :disabled="triggerBusy"
                 @click="handleDisconnectTrigger"
               >
-                断开打标设备
+                {{ L('断开打标设备', 'Disconnect Trigger') }}
               </button>
 
               <div class="test-fire">
@@ -470,13 +520,23 @@ onMounted(() => {
                   :disabled="!triggerStatus.connected"
                   @click="handleTestTrigger"
                 >
-                  发送测试码
+                  {{ L('发送测试码', 'Send Test') }}
                 </button>
               </div>
             </div>
 
             <div v-if="testResult" class="hint-ok mono">{{ testResult }}</div>
             <div v-if="triggerStatus.last_error" class="hint-warn">{{ triggerStatus.last_error }}</div>
+
+            <div class="trigger-foot">
+              <button
+                class="btn-link"
+                type="button"
+                @click="emit('openMonitor', 'settings')"
+              >
+                {{ L('在后台修改打标通道或关闭打标 →', 'Configure or disable trigger in Admin →') }}
+              </button>
+            </div>
           </div>
         </section>
 
@@ -488,10 +548,10 @@ onMounted(() => {
               :disabled="busy"
               @click="handleStart"
             >
-              {{ busy ? '正在初始化实验…' : '进入实验说明页 →' }}
+              {{ busy ? L('正在初始化实验…', 'Initializing session...') : L('进入 1:1 仿真试做 →', 'Proceed to 1:1 Practice →') }}
             </button>
-            <button class="btn" type="button" @click="emit('openMonitor')">
-              打开实时监控窗口 (/monitor)
+            <button class="btn" type="button" @click="emit('openMonitor', 'monitor')">
+              {{ L('打开主试后台 (/monitor)', 'Open Admin Console (/monitor)') }}
             </button>
           </div>
         </section>
@@ -502,9 +562,13 @@ onMounted(() => {
 
 <style scoped>
 .setup-shell {
-  max-width: 1260px;
+  max-width: 1140px;
   margin: 0 auto;
   padding: 20px;
+}
+
+.setup-shell.single-col-shell {
+  max-width: 820px;
 }
 
 .flow-banner {
@@ -529,11 +593,15 @@ onMounted(() => {
 
 .flow-title {
   padding: 2px 8px;
-  border-radius: 6px;
-  background: #dbeafe;
-  color: #1e40af;
+  border-radius: 999px;
+  background: #e2e8f0;
+  color: #334155;
   font-size: 12px;
   font-weight: 700;
+}
+
+.flow-step {
+  color: #1e293b;
 }
 
 .flow-step strong {
@@ -546,8 +614,8 @@ onMounted(() => {
 }
 
 .flow-btn {
-  background: #eff6ff;
   border-color: #93c5fd;
+  background: #eff6ff;
   color: #1d4ed8;
   font-weight: 600;
 }
@@ -568,15 +636,13 @@ onMounted(() => {
 
 .setup-grid {
   display: grid;
-  grid-template-columns: 1.25fr 1fr;
-  gap: 18px;
+  grid-template-columns: 1.2fr 0.85fr;
+  gap: 16px;
   align-items: start;
 }
 
-@media (max-width: 960px) {
-  .setup-grid {
-    grid-template-columns: 1fr;
-  }
+.setup-grid.is-single {
+  grid-template-columns: 1fr;
 }
 
 .left-col,
@@ -584,59 +650,127 @@ onMounted(() => {
   display: flex;
   flex-direction: column;
   gap: 16px;
+  min-width: 0;
 }
 
 .card-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  flex-wrap: wrap;
+  gap: 8px;
   margin-bottom: 14px;
 }
 
 .card-head h2 {
   margin: 0;
-  font-size: 15px;
-  font-weight: 700;
+  font-size: 16px;
+  color: #0f172a;
+}
+
+.card-head-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.btn-fs-active {
+  border-color: #93c5fd;
+  background: #eff6ff;
+  color: #1d4ed8;
 }
 
 .form-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px;
+  gap: 12px 14px;
 }
 
 .span-2 {
   grid-column: span 2;
 }
 
-.trigger-form {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-
-.row-between {
+.active-cfg-bar {
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px dashed var(--border);
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin-bottom: 4px;
+  flex-wrap: wrap;
+  gap: 8px 12px;
 }
 
-.row-2 {
-  display: grid;
-  grid-template-columns: 150px 1fr;
-  gap: 12px;
+.cfg-chips {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
 }
 
-.code-tip {
-  font-size: 11px;
-  line-height: 1.5;
-  color: var(--text-sub);
+.cfg-label {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.cfg-chip {
+  padding: 2px 8px;
+  border-radius: 999px;
   background: var(--bg-subtle);
   border: 1px solid var(--border);
-  border-radius: 6px;
-  padding: 6px 8px;
+  font-size: 11.5px;
+  color: var(--text-sub);
+}
+
+.btn-link {
+  padding: 2px 4px;
+  border: none;
+  background: transparent;
+  color: var(--primary);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.btn-link:hover {
+  text-decoration: underline;
+}
+
+.trigger-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  margin-bottom: 12px;
+}
+
+.ts-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 13px;
+}
+
+.ts-k {
+  color: var(--text-sub);
+}
+
+.ts-v {
+  color: #0f172a;
+  word-break: break-all;
+  text-align: right;
+}
+
+.trigger-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
 }
 
 .btn-row {
@@ -654,15 +788,16 @@ onMounted(() => {
 }
 
 .code-in {
-  width: 64px;
-  padding: 5px 8px;
+  width: 72px;
+  text-align: center;
 }
 
 .pill {
-  padding: 3px 9px;
+  padding: 3px 10px;
   border-radius: 999px;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
+  white-space: nowrap;
 }
 
 .pill-ok {
@@ -671,26 +806,35 @@ onMounted(() => {
 }
 
 .pill-off {
-  background: #f1f5f9;
+  background: #e2e8f0;
   color: #475569;
 }
 
 .hint-ok {
-  font-size: 12px;
-  color: #15803d;
-  background: #f0fdf4;
-  border: 1px solid #bbf7d0;
+  padding: 7px 10px;
   border-radius: 6px;
-  padding: 6px 10px;
+  background: #f0fdf4;
+  border: 1px solid #86efac;
+  color: #166534;
+  font-size: 12px;
 }
 
 .hint-warn {
-  font-size: 12px;
-  color: #92400e;
+  padding: 7px 10px;
+  border-radius: 6px;
   background: #fffbeb;
   border: 1px solid #fde68a;
-  border-radius: 6px;
-  padding: 6px 10px;
+  color: #92400e;
+  font-size: 12px;
+}
+
+.trigger-foot {
+  padding-top: 4px;
+  border-top: 1px dashed var(--border);
+}
+
+.launch-card {
+  background: #f8fafc;
 }
 
 .launch-actions {
@@ -700,8 +844,46 @@ onMounted(() => {
 }
 
 .start-btn {
+  width: 100%;
   padding: 12px 18px;
   font-size: 15px;
-  font-weight: 600;
+  font-weight: 700;
+}
+
+@media (max-width: 960px) {
+  .setup-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 768px) {
+  .setup-shell {
+    padding: 12px;
+  }
+
+  .flow-banner {
+    padding: 10px 12px;
+  }
+
+  .flow-btn {
+    width: 100%;
+  }
+
+  .form-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .span-2 {
+    grid-column: span 1;
+  }
+
+  .test-fire {
+    margin-left: 0;
+    width: 100%;
+  }
+
+  .start-btn {
+    min-height: 46px;
+  }
 }
 </style>

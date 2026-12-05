@@ -22,8 +22,8 @@ class ISensysSAdapter(BaseDeviceAdapter):
     def __init__(self) -> None:
         self._dev = None
         self._fs = 1000
-        self._default_channels = [f"EEG{i + 1}" for i in range(128)] + [
-            f"EMG{i + 1}" for i in range(8)
+        self._default_channels = [f"EEG{i}" for i in range(128)] + [
+            f"EMG{i}" for i in range(8)
         ]
         self._max_channels = len(self._default_channels)
         self._layout: list[dict[str, Any]] = make_default_layout(self._default_channels)

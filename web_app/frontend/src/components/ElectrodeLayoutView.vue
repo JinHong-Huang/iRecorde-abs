@@ -2,12 +2,14 @@
 import { computed, ref, watch } from 'vue'
 import type { ChannelSlot, LastUsedLayout, MontagePreset } from '../api/client'
 import { findElectrodeCoord, normalizeElectrodeName, type MontageSystem } from '../data/montage1020'
+import { useI18n } from '../i18n'
 import { useSessionStore } from '../stores/session'
 import ScalpMontage from './ScalpMontage.vue'
 
 const OFFLINE_DRAFT_STORAGE_KEY = 'econexg-offline-layout-v1'
 
 const store = useSessionStore()
+const { L } = useI18n()
 
 const system = ref<MontageSystem>(store.settings.montage.system)
 const showGuides = ref(store.settings.montage.show_guides)
@@ -109,7 +111,7 @@ const selectedPresetObj = computed<MontagePreset | null>(() => {
 function buildBlankSlots(count: number): ChannelSlot[] {
   return Array.from({ length: count }, (_, idx) => ({
     hw_index: idx,
-    label: `CH${idx + 1}`,
+    label: `CH${idx}`,
     enabled: false,
   }))
 }
@@ -229,13 +231,16 @@ function syncFromConnectedDevice(): void {
     offlineDirty.value = false
 
     if (store.status.extra?.restored_layout) {
-      const name = String(store.status.extra.restored_layout_name ?? '上次电极布置')
+      const name = String(store.status.extra.restored_layout_name ?? L('上次电极布置', 'Previous Layout'))
       const sig = `${currentDeviceLookupKey.value}:${store.status.channels.join(',')}`
       if (lastRestoredNoticeKey.value !== sig) {
         lastRestoredNoticeKey.value = sig
         showNotice(
           'info',
-          `已自动恢复此设备上次使用的电极布置「${name}」（${store.status.channels.length} 通道）`,
+          L(
+            `已自动恢复此设备上次使用的电极布置「${name}」（${store.status.channels.length} 通道）`,
+            `Auto-restored last used layout "${name}" (${store.status.channels.length} ch)`,
+          ),
         )
       }
     }
@@ -315,7 +320,8 @@ function handleToggleElectrode(name: string): void {
     }
     draftSlots.value[existingIdx].enabled = false
     markOfflineChanged()
-    showNotice('info', `已取消通道 CH${existingIdx + 1} (${norm})`)
+    const clearedHw = draftSlots.value[existingIdx].hw_index
+    showNotice('info', L(`已取消通道 CH${clearedHw} (${norm})`, `Cleared CH${clearedHw} (${norm})`))
     return
   }
 
@@ -325,7 +331,7 @@ function handleToggleElectrode(name: string): void {
     slot.label = norm
     slot.enabled = true
     markOfflineChanged()
-    showNotice('info', `已将 CH${slot.hw_index + 1} 设为 ${norm}`)
+    showNotice('info', L(`已将 CH${slot.hw_index} 设为 ${norm}`, `Assigned CH${slot.hw_index} to ${norm}`))
     const nextDisabled = draftSlots.value.find((s) => !s.enabled)
     activeHwIndex.value = nextDisabled ? nextDisabled.hw_index : null
     return
@@ -336,7 +342,10 @@ function handleToggleElectrode(name: string): void {
   if (!freeSlot) {
     showNotice(
       'warn',
-      `已达到当前设备上限 (${effectiveMaxChannels.value} 通道)。请先取消一个已选电极，或在右侧点击指定通道行进行替换。`,
+      L(
+        `已达到当前设备上限 (${effectiveMaxChannels.value} 通道)。请先取消一个已选电极，或在右侧点击指定通道行进行替换。`,
+        `Reached device limit (${effectiveMaxChannels.value} ch). Unselect an electrode or pick a row to replace.`,
+      ),
     )
     return
   }
@@ -359,7 +368,10 @@ function handleBoxSelect(names: string[]): void {
   if (unassigned.length > freeSlots.length) {
     showNotice(
       'warn',
-      `框选了 ${unassigned.length} 个未分配电极，但当前仅剩 ${freeSlots.length} 个空闲通道槽位，请缩小框选范围。`,
+      L(
+        `框选了 ${unassigned.length} 个未分配电极，但当前仅剩 ${freeSlots.length} 个空闲通道槽位，请缩小框选范围。`,
+        `Selected ${unassigned.length} unassigned electrodes, but only ${freeSlots.length} free slot(s) remain.`,
+      ),
     )
     return
   }
@@ -369,7 +381,7 @@ function handleBoxSelect(names: string[]): void {
     freeSlots[idx].enabled = true
   })
   markOfflineChanged()
-  showNotice('info', `已批量分配 ${unassigned.length} 个电极`)
+  showNotice('info', L(`已批量分配 ${unassigned.length} 个电极`, `Assigned ${unassigned.length} electrode(s)`))
 }
 
 function loadPreset(preset: MontagePreset): void {
@@ -377,7 +389,10 @@ function loadPreset(preset: MontagePreset): void {
   if (enabledInPreset.length > effectiveMaxChannels.value) {
     showNotice(
       'err',
-      `方案「${preset.name}」需要 ${enabledInPreset.length} 个通道，超过当前设备上限 (${effectiveMaxChannels.value} 通道)，无法加载。`,
+      L(
+        `方案「${preset.name}」需要 ${enabledInPreset.length} 个通道，超过当前设备上限 (${effectiveMaxChannels.value} 通道)，无法加载。`,
+        `Preset "${preset.name}" requires ${enabledInPreset.length} ch, exceeding limit (${effectiveMaxChannels.value} ch).`,
+      ),
     )
     return
   }
@@ -404,11 +419,17 @@ function loadPreset(preset: MontagePreset): void {
   draftSlots.value = next
   system.value = preset.montage_system
   saveMontagePrefs()
-  saveName.value = preset.builtin ? `${preset.name} (自定义)` : preset.name
+  saveName.value = preset.builtin ? `${preset.name} (${L('自定义', 'Custom')})` : preset.name
   saveDesc.value = preset.description
   activeHwIndex.value = null
   markOfflineChanged()
-  showNotice('info', `已加载方案「${preset.name}」，如需下发至设备请点击「应用布置到设备」`)
+  showNotice(
+    'info',
+    L(
+      `已加载方案「${preset.name}」，如需下发至设备请点击「应用布置到设备」`,
+      `Loaded preset "${preset.name}". Click "Apply to Device" to activate.`,
+    ),
+  )
 }
 
 function handleLoadSelectedPreset(): void {
@@ -423,7 +444,10 @@ function handleLoadLastUsed(): void {
     if (enabledCount > effectiveMaxChannels.value) {
       showNotice(
         'err',
-        `上次布置需要 ${enabledCount} 个通道，超过当前上限 (${effectiveMaxChannels.value} 通道)。`,
+        L(
+          `上次布置需要 ${enabledCount} 个通道，超过当前上限 (${effectiveMaxChannels.value} 通道)。`,
+          `Last layout needs ${enabledCount} ch, exceeding limit (${effectiveMaxChannels.value} ch).`,
+        ),
       )
       return
     }
@@ -435,14 +459,20 @@ function handleLoadLastUsed(): void {
     }
     activeHwIndex.value = null
     markOfflineChanged()
-    const displayName = layout.preset_name || '上次自定义布置'
-    showNotice('info', `已加载「${displayName}」(${enabledCount} ch)，点击「应用布置到设备」生效`)
+    const displayName = layout.preset_name || L('上次自定义布置', 'Previous Custom Layout')
+    showNotice(
+      'info',
+      L(
+        `已加载「${displayName}」(${enabledCount} ch)，点击「应用布置到设备」生效`,
+        `Loaded "${displayName}" (${enabledCount} ch). Click "Apply to Device" to activate.`,
+      ),
+    )
     return
   }
   if (!lastUsedPresetId.value) return
   const found = store.montages.find((m) => m.id === lastUsedPresetId.value)
   if (!found) {
-    showNotice('warn', '未找到上次使用的方案记录')
+    showNotice('warn', L('未找到上次使用的方案记录', 'Last used preset record not found'))
     return
   }
   selectedPresetId.value = found.id
@@ -451,11 +481,11 @@ function handleLoadLastUsed(): void {
 
 async function handleSavePreset(): Promise<void> {
   if (!saveName.value.trim()) {
-    showNotice('warn', '请先输入方案名称')
+    showNotice('warn', L('请先输入方案名称', 'Please enter a preset name'))
     return
   }
   if (enabledSlots.value.length === 0) {
-    showNotice('warn', '至少需要启用 1 个电极通道')
+    showNotice('warn', L('至少需要启用 1 个电极通道', 'At least 1 channel must be enabled'))
     return
   }
   try {
@@ -474,7 +504,13 @@ async function handleSavePreset(): Promise<void> {
       channels: draftSlots.value,
     })
     selectedPresetId.value = saved.id
-    showNotice('info', `方案「${saved.name}」已永久保存到本地 (${store.montagesDir})`)
+    showNotice(
+      'info',
+      L(
+        `方案「${saved.name}」已永久保存到本地 (${store.montagesDir})`,
+        `Preset "${saved.name}" saved locally (${store.montagesDir})`,
+      ),
+    )
   } catch (err) {
     showNotice('err', (err as Error).message)
   }
@@ -486,7 +522,7 @@ async function handleDeletePreset(): Promise<void> {
     const id = selectedPresetObj.value.id
     await store.deleteMontagePreset(id)
     selectedPresetId.value = ''
-    showNotice('info', '已删除自定义方案')
+    showNotice('info', L('已删除自定义方案', 'Deleted custom preset'))
   } catch (err) {
     showNotice('err', (err as Error).message)
   }
@@ -496,7 +532,13 @@ function handleRestoreDefault(): void {
   if (store.isConnected && store.status.default_channel_layout.length > 0) {
     draftSlots.value = store.status.default_channel_layout.map((s) => ({ ...s }))
     selectedPresetId.value = ''
-    showNotice('info', '已恢复为设备出厂默认导联（需点击「应用布置到设备」生效）')
+    showNotice(
+      'info',
+      L(
+        '已恢复为设备出厂默认导联（需点击「应用布置到设备」生效）',
+        'Restored factory default layout (click "Apply to Device" to activate)',
+      ),
+    )
   }
 }
 
@@ -505,12 +547,12 @@ function handleClearAll(): void {
   selectedPresetId.value = ''
   activeHwIndex.value = 0
   markOfflineChanged()
-  showNotice('info', '已清空所有槽位，请从左侧头皮图点选电极')
+  showNotice('info', L('已清空所有槽位，请从左侧头皮图点选电极', 'Cleared all slots; tap electrodes on the scalp map'))
 }
 
 async function handleApplyToDevice(): Promise<void> {
   if (enabledSlots.value.length === 0) {
-    showNotice('warn', '请至少保留 1 个启用通道后再应用')
+    showNotice('warn', L('请至少保留 1 个启用通道后再应用', 'Keep at least 1 enabled channel before applying'))
     return
   }
   try {
@@ -520,7 +562,13 @@ async function handleApplyToDevice(): Promise<void> {
     await store.applyChannelLayout(draftSlots.value, matchedPresetId)
     selectedPresetId.value = matchedPresetId ?? ''
     saveOfflineDraft(draftSlots.value, matchedPresetId ?? '')
-    showNotice('info', `已成功应用并记住 ${enabledSlots.value.length} 通道导联（下次连接此设备将自动恢复）`)
+    showNotice(
+      'info',
+      L(
+        `已成功应用并记住 ${enabledSlots.value.length} 通道导联（下次连接此设备将自动恢复）`,
+        `Applied & saved ${enabledSlots.value.length}-ch layout (auto-restored next connect)`,
+      ),
+    )
   } catch (err) {
     showNotice('err', (err as Error).message)
   }
@@ -557,7 +605,7 @@ async function onImportFile(evt: Event): Promise<void> {
     const text = await file.text()
     const parsed = JSON.parse(text) as Partial<MontagePreset>
     if (!Array.isArray(parsed.channels)) {
-      throw new Error('JSON 缺少 channels 字段')
+      throw new Error(L('JSON 缺少 channels 字段', 'JSON missing channels field'))
     }
     const preset: MontagePreset = {
       id: '',
@@ -571,7 +619,7 @@ async function onImportFile(evt: Event): Promise<void> {
     }
     loadPreset(preset)
   } catch (err) {
-    showNotice('err', `导入 JSON 失败: ${(err as Error).message}`)
+    showNotice('err', L(`导入 JSON 失败: ${(err as Error).message}`, `JSON import failed: ${(err as Error).message}`))
   } finally {
     input.value = ''
   }
@@ -588,7 +636,7 @@ function isScalpElectrode(label: string): boolean {
     <div class="left-col card">
       <div class="map-header">
         <div class="map-controls">
-          <span class="field-label" style="margin: 0">标准导联体系</span>
+          <span class="field-label" style="margin: 0">{{ L('标准导联体系', 'Montage System') }}</span>
           <div class="seg-group">
             <button
               v-for="sys in (['10-20', '10-10', '10-5'] as const)"
@@ -602,16 +650,21 @@ function isScalpElectrode(label: string): boolean {
           </div>
           <label class="chk">
             <input v-model="showGuides" type="checkbox" @change="saveMontagePrefs" />
-            参考线
+            {{ L('参考线', 'Guides') }}
           </label>
           <label class="chk">
             <input v-model="showLobes" type="checkbox" @change="saveMontagePrefs" />
-            脑区底色
+            {{ L('脑区底色', 'Lobes') }}
           </label>
         </div>
 
         <div class="quota-badge mono" :class="{ full: remainingSlots === 0 }">
-          已布置 {{ enabledSlots.length }} / {{ effectiveMaxChannels }} 通道（剩余 {{ remainingSlots }} 槽位）
+          {{
+            L(
+              `已布置 ${enabledSlots.length} / ${effectiveMaxChannels} 通道（剩余 ${remainingSlots} 槽位）`,
+              `Assigned ${enabledSlots.length} / ${effectiveMaxChannels} ch (${remainingSlots} free)`,
+            )
+          }}
         </div>
       </div>
 
@@ -639,9 +692,9 @@ function isScalpElectrode(label: string): boolean {
       <!-- Preset Management Card -->
       <div class="card preset-card">
         <div class="card-title-row">
-          <span class="field-label" style="margin: 0">电极布置方案（保存 / 下次加载）</span>
+          <span class="field-label" style="margin: 0">{{ L('电极布置方案（保存 / 下次加载）', 'Montage Presets (Save / Load)') }}</span>
           <div v-if="!store.isConnected" class="offline-cap">
-            <span>离线规划上限:</span>
+            <span>{{ L('离线规划上限:', 'Offline cap:') }}</span>
             <select
               v-model.number="offlineMaxChannels"
               class="select select-mini"
@@ -658,8 +711,8 @@ function isScalpElectrode(label: string): boolean {
 
         <div class="preset-row">
           <select v-model="selectedPresetId" class="select">
-            <option value="">-- 选择已保存方案或学界模板 --</option>
-            <optgroup label="我的保存方案">
+            <option value="">{{ L('-- 选择已保存方案或学界模板 --', '-- Select saved or standard preset --') }}</option>
+            <optgroup :label="L('我的保存方案', 'My Saved Presets')">
               <option
                 v-for="p in store.montages.filter((m) => !m.builtin)"
                 :key="p.id"
@@ -667,11 +720,11 @@ function isScalpElectrode(label: string): boolean {
               >
                 {{ p.name }} ({{ p.channels.filter((c) => c.enabled).length }}ch)
                 <template v-if="p.channels.filter((c) => c.enabled).length > effectiveMaxChannels">
-                  [超出当前设备上限]
+                  {{ L('[超出当前设备上限]', '[Exceeds limit]') }}
                 </template>
               </option>
             </optgroup>
-            <optgroup label="学界标准模板">
+            <optgroup :label="L('学界标准模板', 'Standard Templates')">
               <option
                 v-for="p in store.montages.filter((m) => m.builtin)"
                 :key="p.id"
@@ -679,7 +732,7 @@ function isScalpElectrode(label: string): boolean {
               >
                 {{ p.name }} ({{ p.channels.filter((c) => c.enabled).length }}ch)
                 <template v-if="p.channels.filter((c) => c.enabled).length > effectiveMaxChannels">
-                  [超出当前设备上限]
+                  {{ L('[超出当前设备上限]', '[Exceeds limit]') }}
                 </template>
               </option>
             </optgroup>
@@ -690,22 +743,27 @@ function isScalpElectrode(label: string): boolean {
             :disabled="!selectedPresetObj"
             @click="handleLoadSelectedPreset"
           >
-            加载方案
+            {{ L('加载方案', 'Load') }}
           </button>
           <button
             v-if="lastUsedLayout || lastUsedPresetId"
             class="btn btn-sm"
-            :title="`加载上次使用过的布置：${lastUsedLayout?.preset_name || '上次自定义布置'}`"
+            :title="
+              L(
+                `加载上次使用过的布置：${lastUsedLayout?.preset_name || '上次自定义布置'}`,
+                `Load last used layout: ${lastUsedLayout?.preset_name || 'Previous Custom Layout'}`,
+              )
+            "
             @click="handleLoadLastUsed"
           >
-            加载上次
+            {{ L('加载上次', 'Last Used') }}
           </button>
           <button
             v-if="selectedPresetObj && !selectedPresetObj.builtin"
             class="btn btn-danger btn-sm"
             @click="handleDeletePreset"
           >
-            删除
+            {{ L('删除', 'Delete') }}
           </button>
         </div>
 
@@ -714,10 +772,10 @@ function isScalpElectrode(label: string): boolean {
             v-model="saveName"
             type="text"
             class="input"
-            placeholder="输入方案名称（如：运动想象_8导_C3C4）"
+            :placeholder="L('输入方案名称（如：运动想象_8导_C3C4）', 'Preset name (e.g. MI_8ch_C3C4)')"
           />
           <button class="btn btn-success btn-sm" @click="handleSavePreset">
-            保存方案
+            {{ L('保存方案', 'Save') }}
           </button>
         </div>
 
@@ -726,10 +784,10 @@ function isScalpElectrode(label: string): boolean {
             v-model="saveDesc"
             type="text"
             class="input"
-            placeholder="实验说明/备注（可选）"
+            :placeholder="L('实验说明/备注（可选）', 'Notes / description (optional)')"
           />
-          <button class="btn btn-sm" @click="exportJson">导出 JSON</button>
-          <button class="btn btn-sm" @click="triggerImport">导入 JSON</button>
+          <button class="btn btn-sm" @click="exportJson">{{ L('导出 JSON', 'Export JSON') }}</button>
+          <button class="btn btn-sm" @click="triggerImport">{{ L('导入 JSON', 'Import JSON') }}</button>
           <input
             ref="fileInputRef"
             type="file"
@@ -744,7 +802,7 @@ function isScalpElectrode(label: string): boolean {
       <div class="card slots-card">
         <div class="card-title-row">
           <span class="field-label" style="margin: 0">
-            物理通道槽位映射（点击行选中后，再点左侧头皮图可替换该通道）
+            {{ L('物理通道槽位映射（点击行选中后，再点左侧头皮图可替换该通道）', 'Physical Channel Slots (select a row, then tap scalp map to replace)') }}
           </span>
           <div class="slot-tools">
             <button
@@ -752,9 +810,9 @@ function isScalpElectrode(label: string): boolean {
               class="btn btn-sm"
               @click="handleRestoreDefault"
             >
-              恢复默认
+              {{ L('恢复默认', 'Default') }}
             </button>
-            <button class="btn btn-sm" @click="handleClearAll">清空</button>
+            <button class="btn btn-sm" @click="handleClearAll">{{ L('清空', 'Clear') }}</button>
           </div>
         </div>
 
@@ -762,10 +820,10 @@ function isScalpElectrode(label: string): boolean {
           <table class="slots-table">
             <thead>
               <tr>
-                <th style="width: 56px">物理槽</th>
-                <th style="width: 48px">启用</th>
-                <th>电极标签 (支持自定义如 EMG/HEOG)</th>
-                <th style="width: 72px">位点</th>
+                <th style="width: 56px">{{ L('物理槽', 'Slot') }}</th>
+                <th style="width: 48px">{{ L('启用', 'On') }}</th>
+                <th>{{ L('电极标签 (支持自定义如 EMG/HEOG)', 'Electrode Label (e.g. Fp1 / EMG / HEOG)') }}</th>
+                <th style="width: 72px">{{ L('位点', 'Type') }}</th>
               </tr>
             </thead>
             <tbody>
@@ -778,7 +836,7 @@ function isScalpElectrode(label: string): boolean {
                 }"
                 @click="activeHwIndex = activeHwIndex === slot.hw_index ? null : slot.hw_index"
               >
-                <td class="mono ch-num">#{{ slot.hw_index + 1 }}</td>
+                <td class="mono ch-num">#{{ slot.hw_index }}</td>
                 <td @click.stop>
                   <input v-model="slot.enabled" type="checkbox" @change="markOfflineChanged" />
                 </td>
@@ -792,9 +850,9 @@ function isScalpElectrode(label: string): boolean {
                   />
                 </td>
                 <td class="mono site-tag">
-                  <span v-if="!slot.enabled" class="tag-off">空闲</span>
+                  <span v-if="!slot.enabled" class="tag-off">{{ L('空闲', 'Free') }}</span>
                   <span v-else-if="isScalpElectrode(slot.label)" class="tag-scalp">10-20</span>
-                  <span v-else class="tag-aux">辅助</span>
+                  <span v-else class="tag-aux">{{ L('辅助', 'Aux') }}</span>
                 </td>
               </tr>
             </tbody>
@@ -804,13 +862,13 @@ function isScalpElectrode(label: string): boolean {
         <div class="apply-footer">
           <span class="apply-tip">
             <template v-if="!store.isConnected">
-              当前未连接设备（可先离线编辑并保存方案，连接设备后一键加载应用）。
+              {{ L('当前未连接设备（可先离线编辑并保存方案，连接设备后一键加载应用）。', 'Not connected — you can plan & save presets offline and apply once connected.') }}
             </template>
             <template v-else-if="store.status.state !== 'IDLE'">
-              请先停止采集或阻抗检测，再将新导联应用到硬件与 BDF/LSL。
+              {{ L('请先停止采集或阻抗检测，再将新导联应用到硬件与 BDF/LSL。', 'Stop acquisition or impedance check before applying a new layout.') }}
             </template>
             <template v-else>
-              应用后，实时波形、电极阻抗与 BDF/LSL 通道将同步更新。
+              {{ L('应用后，实时波形、电极阻抗与 BDF/LSL 通道将同步更新。', 'Applying syncs live waveforms, impedance map, and BDF/LSL channels.') }}
             </template>
           </span>
           <button
@@ -818,7 +876,7 @@ function isScalpElectrode(label: string): boolean {
             :disabled="!canApplyToDevice"
             @click="handleApplyToDevice"
           >
-            应用布置到设备 ({{ enabledSlots.length }} ch)
+            {{ L('应用布置到设备', 'Apply to Device') }} ({{ enabledSlots.length }} ch)
           </button>
         </div>
       </div>
@@ -1053,5 +1111,38 @@ function isScalpElectrode(label: string): boolean {
 .apply-tip {
   font-size: 12px;
   color: var(--text-secondary);
+}
+
+@media (max-width: 960px) {
+  .layout-view {
+    grid-template-columns: 1fr;
+    overflow-y: auto;
+    padding: 10px;
+  }
+
+  .left-col {
+    min-height: 360px;
+  }
+
+  .slots-table-wrap {
+    max-height: 320px;
+  }
+
+  .preset-row,
+  .save-row,
+  .save-sub-row {
+    flex-wrap: wrap;
+  }
+
+  .preset-row .select,
+  .save-row .input,
+  .save-sub-row .input {
+    flex: 1 1 180px;
+  }
+
+  .apply-footer {
+    flex-direction: column;
+    align-items: stretch;
+  }
 }
 </style>

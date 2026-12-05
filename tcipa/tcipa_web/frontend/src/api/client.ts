@@ -140,6 +140,7 @@ export interface SessionMonitorItem {
   client_ip: string
   participant: ParticipantForm | null
   config: SessionConfig
+  default_config?: SessionConfig
   page_number: number
   active_index: number
   remaining_seconds: number
@@ -156,6 +157,10 @@ export interface SessionMonitorItem {
   summary: SummaryPayload | null
 }
 
+export interface SessionDetailPayload extends SessionMonitorItem {
+  page: PagePayload | null
+}
+
 export interface MonitorSnapshot {
   type: 'monitor'
   state: 'idle' | 'instructions' | 'active' | 'completed' | 'aborted'
@@ -168,6 +173,7 @@ export interface MonitorSnapshot {
   sessions: SessionMonitorItem[]
   participant: ParticipantForm | null
   config: SessionConfig
+  default_config?: SessionConfig
   page_number: number
   active_index: number
   remaining_seconds: number
@@ -182,6 +188,10 @@ export interface MonitorSnapshot {
   hurst: HurstSnapshot
   trigger: TriggerStatus
   summary: SummaryPayload | null
+}
+
+export interface SessionDetailPayload extends SessionMonitorItem {
+  page: PagePayload | null
 }
 
 export interface MetaOptions {
@@ -252,10 +262,12 @@ export const api = {
       body: JSON.stringify({ code, label }),
     }),
   sessionState: () => req<MonitorSnapshot>('/api/session/state'),
+  getSession: (sessionId: string) =>
+    req<SessionDetailPayload>(`/api/session/${encodeURIComponent(sessionId)}`),
   startSession: (participant: ParticipantForm, config?: SessionConfig) =>
     req<SessionMonitorItem>('/api/session/start', {
       method: 'POST',
-      body: JSON.stringify({ participant, config }),
+      body: JSON.stringify(config !== undefined ? { participant, config } : { participant }),
     }),
   beginSession: (session_id?: string | null) =>
     req<{

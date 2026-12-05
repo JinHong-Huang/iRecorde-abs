@@ -525,3 +525,134 @@ def test_tcipa_user_data_dir_resolution_and_legacy_migration(
     assert (target / "config.ini").is_file()
     assert (target / "data" / "P001_张三" / "sample.csv").is_file()
     assert tcipa_paths.migrate_legacy_data_dir(target) == []
+
+
+def test_admin_config_broadcast_and_disable_trigger_disconnects(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    prev_cfg = manager._config_file
+    prev_data = manager._data_dir
+    manager.set_paths(config_file=tmp_path / "config.ini", data_dir=tmp_path / "data")
+    manager.reset_config()
+
+    class _FakeSerial:
+        def __init__(self, port: str, baudrate: int = 115200, timeout: float = 1) -> None:
+            self.port = port
+            self.closed = False
+
+        def write(self, data: bytes) -> int:
+            return len(data)
+
+        def close(self) -> None:
+            self.closed = True
+
+    monkeypatch.setattr("serial.Serial", _FakeSerial)
+
+    try:
+        with TestClient(app) as client:
+            with client.websocket_connect("/ws/monitor") as ws:
+                init_snap = ws.receive_json()
+                assert init_snap["default_config"]["trigger"]["mode"] == "off"
+
+                r_conn = client.post(
+                    "/api/trigger/connect",
+                    json={"mode": "wired", "port": "/dev/cu.fake_wired", "strategy": "stimulus"},
+                )
+                assert r_conn.status_code == 200
+                assert r_conn.json()["connected"] is True
+                conn_snap = ws.receive_json()
+                assert conn_snap["default_config"]["trigger"]["mode"] == "wired"
+                assert conn_snap["trigger"]["connected"] is True
+
+                # Disabling trigger in admin settings must auto-disconnect and broadcast default_config
+                cfg = client.get("/api/config").json()["config"]
+                cfg["difficulty"] = "HARD"
+                cfg["trigger"]["mode"] = "off"
+                r_put = client.put("/api/config", json=cfg)
+                assert r_put.status_code == 200
+
+                upd_snap = ws.receive_json()
+                assert upd_snap["default_config"]["difficulty"] == "HARD"
+                assert upd_snap["default_config"]["trigger"]["mode"] == "off"
+                assert upd_snap["trigger"]["connected"] is False
+                assert upd_snap["trigger"]["mode"] == "off"
+    finally:
+        manager.trigger.disconnect()
+        manager.reset_to_idle()
+        manager.set_paths(config_file=prev_cfg, data_dir=prev_data)
+        manager.reset_config()
+
+
+def test_spa_routes_and_session_detail_recovery(tmp_path: Path) -> None:
+    prev_cfg = manager._config_file
+    prev_data = manager._data_dir
+    manager.set_paths(config_file=tmp_path / "config.ini", data_dir=tmp_path / "data")
+    manager.reset_config()
+
+    try:
+        with TestClient(app) as client:
+            if client.get("/api/health").json()["static_ready"]:
+                for route_path in (
+                    "/",
+                    "/start",
+                    "/guard",
+                    "/testing",
+                    "/summary",
+                    "/monitor",
+                    "/monitor/settings",
+                ):
+                    resp = client.get(route_path)
+                    assert resp.status_code == 200, route_path
+                    assert "<div id=\"app\">" in resp.text, route_path
+
+            assert client.get("/api/session/nonexistent-id").status_code == 404
+
+            r_start = client.post(
+                "/api/session/start",
+                json={
+                    "participant": {
+                        "identity_type": "学生证",
+                        "participant_id": "R001",
+                        "name": "路由测试",
+                        "age": 22,
+                        "gender": "男",
+                        "infection_history": "否",
+                        "vision": "正常",
+                    }
+                },
+            )
+            assert r_start.status_code == 200
+            sid = r_start.json()["session_id"]
+
+            # Instructions stage (/guard)
+            d_guard = client.get(f"/api/session/{sid}")
+            assert d_guard.status_code == 200
+            assert d_guard.json()["state"] == "instructions"
+            assert d_guard.json()["page"] is None
+
+            # Active experiment stage (/testing)
+            assert client.post("/api/session/begin", json={"session_id": sid}).status_code == 200
+            assert (
+                client.post(
+                    "/api/session/respond",
+                    json={"decision": "I", "rt_seconds": 0.42, "session_id": sid},
+                ).status_code
+                == 200
+            )
+            d_testing = client.get(f"/api/session/{sid}")
+            assert d_testing.status_code == 200
+            assert d_testing.json()["state"] == "active"
+            assert d_testing.json()["page"] is not None
+            assert d_testing.json()["page"]["active_index"] == 1
+
+            # Completed summary stage (/summary)
+            assert client.post("/api/session/complete", json={"session_id": sid}).status_code == 200
+            d_summary = client.get(f"/api/session/{sid}")
+            assert d_summary.status_code == 200
+            assert d_summary.json()["state"] == "completed"
+            assert d_summary.json()["summary"] is not None
+            assert d_summary.json()["summary"]["total_trials"] == 1
+    finally:
+        manager.reset_to_idle()
+        manager.set_paths(config_file=prev_cfg, data_dir=prev_data)
+        manager.reset_config()

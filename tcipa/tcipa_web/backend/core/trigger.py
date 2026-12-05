@@ -95,9 +95,13 @@ class TriggerService:
 
     def set_config(self, config: TriggerConfig) -> dict[str, Any]:
         config.validate()
+        if config.mode == "off":
+            self.disconnect()
         with self._lock:
             self._config = config
-        return self.status()
+            if config.mode == "off":
+                self._last_error = None
+            return self._unlocked_status()
 
     def _find_serial_port(self, mode: str) -> str:
         from serial.tools.list_ports import comports

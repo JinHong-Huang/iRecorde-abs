@@ -1,5 +1,6 @@
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
+import { L, getLocale, setGlobalLocale, type Locale } from '../i18n'
 import {
   api,
   StreamClient,
@@ -35,6 +36,7 @@ const DEFAULT_FILTER: FilterConfig = {
 
 const DEFAULT_UI_SETTINGS: UserSettings = {
   theme: 'dark',
+  locale: 'zh',
   waveform: {
     window_sec: 5,
     scale_uv: 100,
@@ -143,9 +145,11 @@ function loadCachedSettings(): UserSettings {
     // ignore malformed storage
   }
   const legacyTheme = localStorage.getItem('econexg-theme')
+  const savedLocale = localStorage.getItem('econexg-locale')
   return {
     ...DEFAULT_UI_SETTINGS,
     theme: legacyTheme === 'light' ? 'light' : 'dark',
+    locale: savedLocale === 'en' ? 'en' : 'zh',
   }
 }
 
@@ -335,7 +339,9 @@ export const useSessionStore = defineStore('session', () => {
   const settings = ref<UserSettings>(loadCachedSettings())
   const settingsLoaded = ref(false)
   const theme = computed(() => settings.value.theme)
+  const locale = computed<Locale>(() => (settings.value.locale === 'en' ? 'en' : 'zh'))
   document.documentElement.dataset.theme = settings.value.theme
+  setGlobalLocale(locale.value)
 
   let pendingSettingsPatch: DeepPartial<UserSettings> | null = null
   let flushTimer: number | null = null
@@ -344,6 +350,9 @@ export const useSessionStore = defineStore('session', () => {
     try {
       localStorage.setItem('econexg-settings', JSON.stringify(next))
       localStorage.setItem('econexg-theme', next.theme)
+      if (next.locale === 'en' || next.locale === 'zh') {
+        localStorage.setItem('econexg-locale', next.locale)
+      }
     } catch {
       // ignore storage quota errors
     }
@@ -353,6 +362,9 @@ export const useSessionStore = defineStore('session', () => {
     const merged = deepMergeObjects(settings.value, patch as Record<string, any>)
     settings.value = merged
     document.documentElement.dataset.theme = merged.theme
+    if (merged.locale === 'en' || merged.locale === 'zh') {
+      setGlobalLocale(merged.locale)
+    }
     mirrorSettingsToStorage(merged)
 
     pendingSettingsPatch = pendingSettingsPatch
@@ -381,6 +393,15 @@ export const useSessionStore = defineStore('session', () => {
 
   function toggleTheme(): void {
     setTheme(theme.value === 'dark' ? 'light' : 'dark')
+  }
+
+  function setLocale(next: Locale): void {
+    setGlobalLocale(next)
+    patchSettings({ locale: next })
+  }
+
+  function toggleLocale(): void {
+    setLocale(getLocale() === 'en' ? 'zh' : 'en')
   }
 
   let nextLogId = 1
@@ -419,7 +440,13 @@ export const useSessionStore = defineStore('session', () => {
       lastUsedLayouts.value = res.last_layouts ?? {}
       montagesDir.value = res.montages_dir
     } catch (err) {
-      addLog(`加载电极方案列表失败: ${(err as Error).message}`, 'error')
+      addLog(
+        L(
+          `加载电极方案列表失败: ${(err as Error).message}`,
+          `Failed to load montage presets: ${(err as Error).message}`,
+        ),
+        'error',
+      )
     }
   }
 
@@ -433,14 +460,14 @@ export const useSessionStore = defineStore('session', () => {
   }): Promise<MontagePreset> {
     const res = await api.saveMontage(payload)
     await refreshMontages()
-    addLog(`已保存电极方案「${res.preset.name}」`)
+    addLog(L(`已保存电极方案「${res.preset.name}」`, `Saved montage preset "${res.preset.name}"`))
     return res.preset
   }
 
   async function deleteMontagePreset(presetId: string): Promise<void> {
     await api.deleteMontage(presetId)
     await refreshMontages()
-    addLog('已删除电极方案')
+    addLog(L('已删除电极方案', 'Deleted montage preset'))
   }
 
   async function applyChannelLayout(
@@ -452,9 +479,20 @@ export const useSessionStore = defineStore('session', () => {
       status.value = await api.applyChannels(channels, presetId)
       resetImpedance(false)
       await refreshMontages()
-      addLog(`已应用电极布置 (${status.value.channels.length} 个启用通道)`)
+      addLog(
+        L(
+          `已应用电极布置 (${status.value.channels.length} 个启用通道)`,
+          `Applied electrode layout (${status.value.channels.length} enabled ch)`,
+        ),
+      )
     } catch (err) {
-      addLog(`应用电极布置失败: ${(err as Error).message}`, 'error')
+      addLog(
+        L(
+          `应用电极布置失败: ${(err as Error).message}`,
+          `Failed to apply electrode layout: ${(err as Error).message}`,
+        ),
+        'error',
+      )
       throw err
     } finally {
       busy.value = false
@@ -481,10 +519,17 @@ export const useSessionStore = defineStore('session', () => {
       montagesDir.value = mnt.montages_dir
       settings.value = deepMergeObjects(DEFAULT_UI_SETTINGS, cfg.settings)
       document.documentElement.dataset.theme = settings.value.theme
+      setGlobalLocale(settings.value.locale === 'en' ? 'en' : 'zh')
       mirrorSettingsToStorage(settings.value)
       settingsLoaded.value = true
     } catch (err) {
-      addLog(`初始化连接后端失败: ${(err as Error).message}`, 'error')
+      addLog(
+        L(
+          `初始化连接后端失败: ${(err as Error).message}`,
+          `Failed to initialize backend connection: ${(err as Error).message}`,
+        ),
+        'error',
+      )
       settingsLoaded.value = true
     }
 
@@ -538,9 +583,18 @@ export const useSessionStore = defineStore('session', () => {
     try {
       const res = await api.scan(deviceKey, subtype)
       scanResults.value = res.devices
-      addLog(`扫描完成：发现 ${res.devices.length} 个设备`, res.devices.length ? 'info' : 'warn')
+      addLog(
+        L(
+          `扫描完成：发现 ${res.devices.length} 个设备`,
+          `Scan complete: found ${res.devices.length} device(s)`,
+        ),
+        res.devices.length ? 'info' : 'warn',
+      )
     } catch (err) {
-      addLog(`扫描失败: ${(err as Error).message}`, 'error')
+      addLog(
+        L(`扫描失败: ${(err as Error).message}`, `Scan failed: ${(err as Error).message}`),
+        'error',
+      )
       scanResults.value = []
     } finally {
       scanning.value = false
@@ -561,13 +615,24 @@ export const useSessionStore = defineStore('session', () => {
       const restoredName = String(status.value.extra?.restored_layout_name ?? '')
       if (restored) {
         addLog(
-          `已连接 ${status.value.name ?? deviceKey} (${status.value.fs} Hz)，已自动恢复上次电极布置「${restoredName || '上次布置'}」(${status.value.channels.length} ch)`,
+          L(
+            `已连接 ${status.value.name ?? deviceKey} (${status.value.fs} Hz)，已自动恢复上次电极布置「${restoredName || '上次布置'}」(${status.value.channels.length} ch)`,
+            `Connected ${status.value.name ?? deviceKey} (${status.value.fs} Hz); restored last layout "${restoredName || 'Previous Layout'}" (${status.value.channels.length} ch)`,
+          ),
         )
       } else {
-        addLog(`已连接 ${status.value.name ?? deviceKey} (${status.value.fs} Hz, ${status.value.channels.length} ch)`)
+        addLog(
+          L(
+            `已连接 ${status.value.name ?? deviceKey} (${status.value.fs} Hz, ${status.value.channels.length} ch)`,
+            `Connected ${status.value.name ?? deviceKey} (${status.value.fs} Hz, ${status.value.channels.length} ch)`,
+          ),
+        )
       }
     } catch (err) {
-      addLog(`连接失败: ${(err as Error).message}`, 'error')
+      addLog(
+        L(`连接失败: ${(err as Error).message}`, `Connection failed: ${(err as Error).message}`),
+        'error',
+      )
       throw err
     } finally {
       busy.value = false
@@ -579,9 +644,12 @@ export const useSessionStore = defineStore('session', () => {
     try {
       status.value = await api.disconnect()
       resetImpedance(false)
-      addLog('设备已断开')
+      addLog(L('设备已断开', 'Device disconnected'))
     } catch (err) {
-      addLog(`断开失败: ${(err as Error).message}`, 'error')
+      addLog(
+        L(`断开失败: ${(err as Error).message}`, `Disconnect failed: ${(err as Error).message}`),
+        'error',
+      )
     } finally {
       busy.value = false
     }
@@ -591,9 +659,15 @@ export const useSessionStore = defineStore('session', () => {
     busy.value = true
     try {
       status.value = await api.startAcquisition()
-      addLog('开始信号采集')
+      addLog(L('开始信号采集', 'Signal acquisition started'))
     } catch (err) {
-      addLog(`启动采集失败: ${(err as Error).message}`, 'error')
+      addLog(
+        L(
+          `启动采集失败: ${(err as Error).message}`,
+          `Failed to start acquisition: ${(err as Error).message}`,
+        ),
+        'error',
+      )
     } finally {
       busy.value = false
     }
@@ -603,9 +677,15 @@ export const useSessionStore = defineStore('session', () => {
     busy.value = true
     try {
       status.value = await api.stopAcquisition()
-      addLog('已停止采集')
+      addLog(L('已停止采集', 'Signal acquisition stopped'))
     } catch (err) {
-      addLog(`停止采集失败: ${(err as Error).message}`, 'error')
+      addLog(
+        L(
+          `停止采集失败: ${(err as Error).message}`,
+          `Failed to stop acquisition: ${(err as Error).message}`,
+        ),
+        'error',
+      )
     } finally {
       busy.value = false
     }
@@ -616,10 +696,16 @@ export const useSessionStore = defineStore('session', () => {
     try {
       resetImpedance(true)
       status.value = await api.startImpedance()
-      addLog('开始阻抗检测')
+      addLog(L('开始阻抗检测', 'Impedance check started'))
     } catch (err) {
       resetImpedance(false)
-      addLog(`启动阻抗检测失败: ${(err as Error).message}`, 'error')
+      addLog(
+        L(
+          `启动阻抗检测失败: ${(err as Error).message}`,
+          `Failed to start impedance check: ${(err as Error).message}`,
+        ),
+        'error',
+      )
     } finally {
       busy.value = false
     }
@@ -634,9 +720,15 @@ export const useSessionStore = defineStore('session', () => {
       } else {
         resetImpedance(false)
       }
-      addLog('已停止阻抗检测')
+      addLog(L('已停止阻抗检测', 'Impedance check stopped'))
     } catch (err) {
-      addLog(`停止阻抗检测失败: ${(err as Error).message}`, 'error')
+      addLog(
+        L(
+          `停止阻抗检测失败: ${(err as Error).message}`,
+          `Failed to stop impedance check: ${(err as Error).message}`,
+        ),
+        'error',
+      )
     } finally {
       busy.value = false
     }
@@ -648,19 +740,36 @@ export const useSessionStore = defineStore('session', () => {
       const f = status.value.filter
       const modeText =
         f.mode === 'bandpass'
-          ? `带通 ${f.low_hz ?? '-'}–${f.high_hz ?? '-'} Hz`
+          ? L(
+              `带通 ${f.low_hz ?? '-'}–${f.high_hz ?? '-'} Hz`,
+              `Bandpass ${f.low_hz ?? '-'}–${f.high_hz ?? '-'} Hz`,
+            )
           : f.mode === 'bandstop'
-            ? `带阻 ${f.low_hz ?? '-'}–${f.high_hz ?? '-'} Hz`
-            : '直通 Raw'
+            ? L(
+                `带阻 ${f.low_hz ?? '-'}–${f.high_hz ?? '-'} Hz`,
+                `Bandstop ${f.low_hz ?? '-'}–${f.high_hz ?? '-'} Hz`,
+              )
+            : L('直通 Raw', 'Raw Bypass')
       const extras: string[] = []
-      if (f.notch_hz) extras.push(`${f.notch_hz}Hz陷波`)
-      if (f.detrend) extras.push('去直流')
+      if (f.notch_hz) extras.push(L(`${f.notch_hz}Hz陷波`, `${f.notch_hz}Hz Notch`))
+      if (f.detrend) extras.push(L('去直流', 'Detrend'))
       const ovCount = Object.keys(f.channel_overrides || {}).length
-      if (ovCount > 0) extras.push(`${ovCount}通道独立滤波`)
-      addLog(`已应用滤波：${modeText}${extras.length ? ` (${extras.join(' · ')})` : ''}`)
+      if (ovCount > 0) extras.push(L(`${ovCount}通道独立滤波`, `${ovCount} ch custom`))
+      addLog(
+        L(
+          `已应用滤波：${modeText}${extras.length ? ` (${extras.join(' · ')})` : ''}`,
+          `Applied filter: ${modeText}${extras.length ? ` (${extras.join(' · ')})` : ''}`,
+        ),
+      )
       return true
     } catch (err) {
-      addLog(`更新滤波器失败: ${(err as Error).message}`, 'error')
+      addLog(
+        L(
+          `更新滤波器失败: ${(err as Error).message}`,
+          `Failed to update filter: ${(err as Error).message}`,
+        ),
+        'error',
+      )
       throw err
     }
   }
@@ -668,9 +777,20 @@ export const useSessionStore = defineStore('session', () => {
   async function startBdf(filename?: string): Promise<void> {
     try {
       status.value = await api.startBdf(filename)
-      addLog(`开始录制 BDF: ${status.value.bdf.path ?? ''}`)
+      addLog(
+        L(
+          `开始录制 BDF: ${status.value.bdf.path ?? ''}`,
+          `Started BDF recording: ${status.value.bdf.path ?? ''}`,
+        ),
+      )
     } catch (err) {
-      addLog(`开始录制失败: ${(err as Error).message}`, 'error')
+      addLog(
+        L(
+          `开始录制失败: ${(err as Error).message}`,
+          `Failed to start BDF recording: ${(err as Error).message}`,
+        ),
+        'error',
+      )
     }
   }
 
@@ -678,36 +798,63 @@ export const useSessionStore = defineStore('session', () => {
     try {
       const prevPath = status.value.bdf.path
       status.value = await api.stopBdf()
-      addLog(`已保存 BDF 文件${prevPath ? `: ${prevPath}` : ''}`)
+      addLog(
+        L(
+          `已保存 BDF 文件${prevPath ? `: ${prevPath}` : ''}`,
+          `Saved BDF file${prevPath ? `: ${prevPath}` : ''}`,
+        ),
+      )
     } catch (err) {
-      addLog(`停止录制失败: ${(err as Error).message}`, 'error')
+      addLog(
+        L(
+          `停止录制失败: ${(err as Error).message}`,
+          `Failed to stop BDF recording: ${(err as Error).message}`,
+        ),
+        'error',
+      )
     }
   }
 
   async function sendBdfMarker(label: string): Promise<void> {
     try {
       await api.sendBdfMarker(label)
-      addLog(`已写入打标: ${label}`)
+      addLog(L(`已写入打标: ${label}`, `Wrote BDF marker: ${label}`))
     } catch (err) {
-      addLog(`打标失败: ${(err as Error).message}`, 'error')
+      addLog(
+        L(`打标失败: ${(err as Error).message}`, `Marker failed: ${(err as Error).message}`),
+        'error',
+      )
     }
   }
 
   async function toggleLsl(enabled: boolean): Promise<void> {
     try {
       status.value = await api.setLsl(enabled)
-      addLog(status.value.lsl_active ? 'LSL 推流已开启' : 'LSL 推流已关闭')
+      addLog(
+        status.value.lsl_active
+          ? L('LSL 推流已开启', 'LSL stream enabled')
+          : L('LSL 推流已关闭', 'LSL stream disabled'),
+      )
     } catch (err) {
-      addLog(`LSL 操作失败: ${(err as Error).message}`, 'error')
+      addLog(
+        L(
+          `LSL 操作失败: ${(err as Error).message}`,
+          `LSL operation failed: ${(err as Error).message}`,
+        ),
+        'error',
+      )
     }
   }
 
   async function runExtraAction(action: string): Promise<void> {
     try {
       const res = await api.extraAction(action)
-      addLog(res.message ?? `执行 ${action} 成功`)
+      addLog(res.message ?? L(`执行 ${action} 成功`, `Action ${action} succeeded`))
     } catch (err) {
-      addLog(`操作失败: ${(err as Error).message}`, 'error')
+      addLog(
+        L(`操作失败: ${(err as Error).message}`, `Action failed: ${(err as Error).message}`),
+        'error',
+      )
     }
   }
 
@@ -716,43 +863,83 @@ export const useSessionStore = defineStore('session', () => {
       const res = await api.triggerPorts()
       triggerPorts.value = res.ports
     } catch (err) {
-      addLog(`获取串口失败: ${(err as Error).message}`, 'error')
+      addLog(
+        L(
+          `获取串口失败: ${(err as Error).message}`,
+          `Failed to list serial ports: ${(err as Error).message}`,
+        ),
+        'error',
+      )
     }
   }
 
   async function connectTrigger(kind: string, port?: string): Promise<void> {
     try {
       triggerStatus.value = await api.triggerConnect(kind, port)
-      addLog(`Trigger 已连接 (${triggerStatus.value.kind})`)
+      addLog(
+        L(
+          `Trigger 已连接 (${triggerStatus.value.kind})`,
+          `Trigger connected (${triggerStatus.value.kind})`,
+        ),
+      )
     } catch (err) {
-      addLog(`Trigger 连接失败: ${(err as Error).message}`, 'error')
+      addLog(
+        L(
+          `Trigger 连接失败: ${(err as Error).message}`,
+          `Trigger connection failed: ${(err as Error).message}`,
+        ),
+        'error',
+      )
     }
   }
 
   async function disconnectTrigger(): Promise<void> {
     try {
       triggerStatus.value = await api.triggerDisconnect()
-      addLog('Trigger 已断开')
+      addLog(L('Trigger 已断开', 'Trigger disconnected'))
     } catch (err) {
-      addLog(`Trigger 断开失败: ${(err as Error).message}`, 'error')
+      addLog(
+        L(
+          `Trigger 断开失败: ${(err as Error).message}`,
+          `Trigger disconnect failed: ${(err as Error).message}`,
+        ),
+        'error',
+      )
     }
   }
 
   async function sendTriggerMarker(code: number): Promise<void> {
     try {
       await api.triggerMarker(code)
-      addLog(`发送硬件 Trigger: ${code}`)
+      addLog(L(`发送硬件 Trigger: ${code}`, `Sent hardware trigger: ${code}`))
     } catch (err) {
-      addLog(`发送 Trigger 失败: ${(err as Error).message}`, 'error')
+      addLog(
+        L(
+          `发送 Trigger 失败: ${(err as Error).message}`,
+          `Failed to send trigger: ${(err as Error).message}`,
+        ),
+        'error',
+      )
     }
   }
 
   async function setLightStimulator(mode: 'vep' | 'erp', freqs: number[], erpFreq: number): Promise<void> {
     try {
       await api.triggerLight(mode, freqs, erpFreq)
-      addLog(`光刺激器已设为 ${mode.toUpperCase()} 模式`)
+      addLog(
+        L(
+          `光刺激器已设为 ${mode.toUpperCase()} 模式`,
+          `Light stimulator set to ${mode.toUpperCase()} mode`,
+        ),
+      )
     } catch (err) {
-      addLog(`设置光刺激器失败: ${(err as Error).message}`, 'error')
+      addLog(
+        L(
+          `设置光刺激器失败: ${(err as Error).message}`,
+          `Failed to configure light stimulator: ${(err as Error).message}`,
+        ),
+        'error',
+      )
     }
   }
 
@@ -761,9 +948,20 @@ export const useSessionStore = defineStore('session', () => {
       await api.shutdown()
       streamClient?.close()
       serverExited.value = true
-      addLog('后端服务已安全关闭，可以关闭浏览器标签页')
+      addLog(
+        L(
+          '后端服务已安全关闭，可以关闭浏览器标签页',
+          'Backend server shut down safely; you may close this browser tab',
+        ),
+      )
     } catch (err) {
-      addLog(`关闭服务失败: ${(err as Error).message}`, 'error')
+      addLog(
+        L(
+          `关闭服务失败: ${(err as Error).message}`,
+          `Shutdown failed: ${(err as Error).message}`,
+        ),
+        'error',
+      )
     }
   }
 
@@ -788,11 +986,14 @@ export const useSessionStore = defineStore('session', () => {
     settings,
     settingsLoaded,
     theme,
+    locale,
     isConnected,
     isSignal,
     isImpedance,
     setTheme,
     toggleTheme,
+    setLocale,
+    toggleLocale,
     patchSettings,
     addLog,
     onWave,

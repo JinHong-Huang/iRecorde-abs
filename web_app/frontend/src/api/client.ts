@@ -49,6 +49,7 @@ export type WaveformLineWidth = 'thin' | 'normal' | 'thick'
 
 export interface UserSettings {
   theme: 'dark' | 'light'
+  locale?: 'zh' | 'en'
   waveform: {
     window_sec: number
     scale_uv: number

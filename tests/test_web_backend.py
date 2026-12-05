@@ -468,12 +468,14 @@ def test_settings_persistence(tmp_path: Path) -> None:
             assert r_get.status_code == 200
             defaults = r_get.json()["settings"]
             assert defaults["theme"] == "dark"
+            assert defaults["locale"] == "zh"
             assert defaults["waveform"]["window_sec"] == 5
 
             r_put = client.put(
                 "/api/settings",
                 json={
                     "theme": "light",
+                    "locale": "en",
                     "waveform": {
                         "window_sec": 20,
                         "scale_uv": 200,
@@ -483,6 +485,7 @@ def test_settings_persistence(tmp_path: Path) -> None:
             assert r_put.status_code == 200
             updated = r_put.json()["settings"]
             assert updated["theme"] == "light"
+            assert updated["locale"] == "en"
             assert updated["waveform"]["window_sec"] == 20
             assert updated["waveform"]["scale_uv"] == 200
             assert updated["waveform"]["page_size"] == 16
@@ -491,10 +494,12 @@ def test_settings_persistence(tmp_path: Path) -> None:
             # Verify persisted on disk across fresh SettingsStore instance
             reloaded = SettingsStore(test_file).load()
             assert reloaded["theme"] == "light"
+            assert reloaded["locale"] == "en"
             assert reloaded["waveform"]["window_sec"] == 20
 
             r_reset = client.post("/api/settings/reset")
             assert r_reset.status_code == 200
+            assert r_reset.json()["settings"]["locale"] == "zh"
             assert r_reset.json()["settings"]["waveform"]["window_sec"] == 5
     finally:
         settings_store.set_settings_file(prev_file)

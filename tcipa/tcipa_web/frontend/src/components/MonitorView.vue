@@ -12,6 +12,12 @@ import {
   type SummaryPayload,
   type TriggerStatus,
 } from '../api/client'
+import { useI18n } from '../i18n'
+import { useRouter } from '../router'
+import AdminSettingsPanel from './AdminSettingsPanel.vue'
+
+const { locale, L } = useI18n()
+const { monitorTab: routerMonitorTab, replace: replaceRoute } = useRouter()
 
 const props = defineProps<{
   summary?: SummaryPayload | null
@@ -32,6 +38,12 @@ const filterTab = ref<'all' | 'active' | 'instructions' | 'finished'>('all')
 const searchText = ref('')
 const actionBusy = ref(false)
 const actionError = ref<string | null>(null)
+
+const adminTab = computed<'monitor' | 'settings'>(() => routerMonitorTab.value)
+
+function switchAdminTab(tab: 'monitor' | 'settings'): void {
+  replaceRoute(tab === 'settings' ? '/monitor/settings' : '/monitor')
+}
 
 let client: MonitorClient | null = null
 let resizeObserver: ResizeObserver | null = null
@@ -71,15 +83,32 @@ const filteredSessions = computed<SessionMonitorItem[]>(() => {
 function stateBadgeFor(state: string): { text: string; cls: string } {
   switch (state) {
     case 'active':
-      return { text: '实验进行中', cls: 'st-active' }
+      return { text: L('实验进行中', 'Active'), cls: 'st-active' }
     case 'instructions':
-      return { text: '阅读指引中', cls: 'st-info' }
+      return { text: L('阅读指引中', 'Instructions'), cls: 'st-info' }
     case 'completed':
-      return { text: '实验已完成', cls: 'st-ok' }
+      return { text: L('实验已完成', 'Completed'), cls: 'st-ok' }
     case 'aborted':
-      return { text: '实验已中止', cls: 'st-warn' }
+      return { text: L('实验已中止', 'Aborted'), cls: 'st-warn' }
     default:
-      return { text: '待机中', cls: 'st-idle' }
+      return { text: L('待机中', 'Idle'), cls: 'st-idle' }
+  }
+}
+
+function eventStatusLabel(status: string): string {
+  switch (status) {
+    case 'sent':
+      return L('已发送', 'sent')
+    case 'throttled':
+      return L('间隔跳过', 'throttled')
+    case 'error':
+      return L('异常', 'error')
+    case 'off':
+      return L('关闭', 'off')
+    case 'disconnected':
+      return L('离线', 'offline')
+    default:
+      return status
   }
 }
 
@@ -174,7 +203,10 @@ const currentState = computed<string>(() => {
 const stateBadge = computed(() => {
   const base = stateBadgeFor(currentState.value)
   if (currentState.value === 'aborted') {
-    return { text: '实验已中止（已完成试次已保存）', cls: base.cls }
+    return {
+      text: L('实验已中止（已完成试次已保存）', 'Aborted (Completed trials saved)'),
+      cls: base.cls,
+    }
   }
   return base
 })
@@ -267,6 +299,18 @@ const trigger = computed<TriggerStatus>(() => {
   return selectedSession.value?.trigger ?? EMPTY_TRIGGER
 })
 
+const globalTriggerMode = computed<string>(() => {
+  return snap.value?.default_config?.trigger.mode ?? snap.value?.trigger.mode ?? 'off'
+})
+
+const showGlobalTrigger = computed<boolean>(() => {
+  return globalTriggerMode.value !== 'off' || (snap.value?.trigger.stats.sent ?? 0) > 0
+})
+
+const showDetailTrigger = computed<boolean>(() => {
+  return trigger.value.mode !== 'off' || (trigger.value.stats?.sent ?? 0) > 0
+})
+
 const reversedEvents = computed(() => (trigger.value.recent_events ?? []).slice().reverse())
 
 const downloadableFiles = computed<
@@ -275,9 +319,9 @@ const downloadableFiles = computed<
   const files = activeSummary.value?.files
   if (!files) return []
   const labelMap: Record<string, string> = {
-    trials: '试次明细 CSV',
-    compatibility_csv: '兼容分析 CSV',
-    metadata: '会话元数据 JSON',
+    trials: L('试次明细 CSV', 'Trial Log CSV'),
+    compatibility_csv: L('兼容分析 CSV', 'Analysis CSV'),
+    metadata: L('会话元数据 JSON', 'Session Metadata JSON'),
   }
   return Object.entries(files).map(([key, relPath]) => {
     const parts = relPath.split('/').filter(Boolean)
@@ -299,9 +343,9 @@ const downloadFolder = computed(() => downloadableFiles.value[0]?.folder ?? '')
 
 const timeLabel = computed<string>(() => {
   if (props.summary || currentState.value === 'completed' || currentState.value === 'aborted') {
-    return '实验用时'
+    return L('实验用时', 'Elapsed Time')
   }
-  return '剩余时间'
+  return L('剩余时间', 'Time Remaining')
 })
 
 const formattedDetailTime = computed<string>(() => {
@@ -319,11 +363,11 @@ const canRemoveSelected = computed(() => {
   return Boolean(sess && sess.state !== 'active')
 })
 
-const DECISION_META: Array<{ key: Decision; name: string; desc: string; cls: string }> = [
-  { key: 'I', name: 'Ignore (I)', desc: '非目标跳过', cls: 'dec-i' },
-  { key: 'Y', name: 'Yes (Y)', desc: '目标 + 前特殊', cls: 'dec-y' },
-  { key: 'N', name: 'No (N)', desc: '目标 + 前非特殊', cls: 'dec-n' },
-]
+const decisionMeta = computed<Array<{ key: Decision; name: string; desc: string; cls: string }>>(() => [
+  { key: 'I', name: L('忽略 (I)', 'Ignore (I)'), desc: L('非目标跳过', 'Non-target skip'), cls: 'dec-i' },
+  { key: 'Y', name: L('是 (Y)', 'Yes (Y)'), desc: L('目标 + 前特殊', 'Target + Special left'), cls: 'dec-y' },
+  { key: 'N', name: L('否 (N)', 'No (N)'), desc: L('目标 + 前非特殊', 'Target + Other left'), cls: 'dec-n' },
+])
 
 function drawHurstPlot(): void {
   const canvas = canvasRef.value
@@ -346,10 +390,11 @@ function drawHurstPlot(): void {
   ctx.fillStyle = '#ffffff'
   ctx.fillRect(0, 0, w, h)
 
-  const padL = 56
-  const padR = 20
-  const padT = 22
-  const padB = 38
+  const narrow = w < 440
+  const padL = narrow ? 44 : 56
+  const padR = narrow ? 14 : 20
+  const padT = 20
+  const padB = 34
   const pw = Math.max(20, w - padL - padR)
   const ph = Math.max(20, h - padT - padB)
 
@@ -361,10 +406,16 @@ function drawHurstPlot(): void {
     ctx.strokeStyle = '#cbd5e1'
     ctx.strokeRect(padL, padT, pw, ph)
     ctx.fillStyle = '#94a3b8'
-    ctx.font = '13px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif'
+    ctx.font = `${narrow ? 12 : 13}px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif`
     ctx.textAlign = 'center'
     ctx.textBaseline = 'middle'
-    ctx.fillText('暂无足够有效点，完成更多试次后自动绘制双对数拟合曲线', padL + pw / 2, padT + ph / 2)
+    const emptyText = narrow
+      ? L('完成更多试次后自动绘制拟合曲线', 'Log-log fit appears after more trials')
+      : L(
+          '暂无足够有效点，完成更多试次后自动绘制双对数拟合曲线',
+          'Not enough points yet — log-log fit will render after more trials',
+        )
+    ctx.fillText(emptyText, padL + pw / 2, padT + ph / 2, pw - 16)
     ctx.restore()
     return
   }
@@ -390,7 +441,7 @@ function drawHurstPlot(): void {
   ctx.strokeStyle = '#e2e8f0'
   ctx.lineWidth = 1
   ctx.fillStyle = '#64748b'
-  ctx.font = '11px ui-monospace, monospace'
+  ctx.font = `${narrow ? 10 : 11}px ui-monospace, monospace`
   for (let i = 0; i <= 4; i++) {
     const gx = padL + (i / 4) * pw
     ctx.beginPath()
@@ -446,7 +497,7 @@ function onKeyDown(evt: KeyboardEvent): void {
     }
     return
   }
-  if (selectedSessionId.value && evt.key === 'Escape') {
+  if (adminTab.value === 'monitor' && selectedSessionId.value && evt.key === 'Escape') {
     evt.preventDefault()
     backToOverview()
   }
@@ -469,7 +520,7 @@ watch(
 )
 
 watch(
-  [hurst, selectedSessionId],
+  [hurst, selectedSessionId, locale],
   () => {
     if (showDetailView.value) {
       void nextTick(() => drawHurstPlot())
@@ -518,40 +569,87 @@ onUnmounted(() => {
 
 <template>
   <div class="mon-shell">
+    <div v-if="!isSummaryMode" class="admin-nav card">
+      <div class="admin-tabs" role="tablist">
+        <button
+          type="button"
+          role="tab"
+          class="admin-tab"
+          :class="{ active: adminTab === 'monitor' }"
+          :aria-selected="adminTab === 'monitor'"
+          @click="switchAdminTab('monitor')"
+        >
+          <span>{{ L('多人实时监控', 'Live Monitor') }}</span>
+          <span v-if="(snap?.active_count ?? 0) > 0" class="tab-badge mono">{{ snap?.active_count }}</span>
+        </button>
+        <button
+          type="button"
+          role="tab"
+          class="admin-tab"
+          :class="{ active: adminTab === 'settings' }"
+          :aria-selected="adminTab === 'settings'"
+          @click="switchAdminTab('settings')"
+        >
+          <span>{{ L('实验参数与打标设置', 'Experiment Settings') }}</span>
+          <span class="tab-mode-chip" :class="globalTriggerMode !== 'off' ? 'chip-trig-on' : 'chip-trig-off'">
+            {{ globalTriggerMode !== 'off' ? L('打标已开', 'Trigger ON') : L('不打标', 'No Trigger') }}
+          </span>
+        </button>
+      </div>
+      <div class="admin-nav-right">
+        <span class="ws-chip mono" :class="wsOk ? 'ws-ok' : 'ws-err'">
+          WS {{ wsOk ? L('已连接', 'Connected') : L('重连中', 'Reconnecting') }}
+        </span>
+      </div>
+    </div>
+
     <div v-if="actionError" class="alert-err">{{ actionError }}</div>
 
-    <!-- ==================== 视图 A：多人实时总览看板 (/monitor) ==================== -->
-    <template v-if="!showDetailView">
+    <!-- Admin Settings Tab (/monitor?tab=settings) -->
+    <AdminSettingsPanel
+      v-if="!isSummaryMode && adminTab === 'settings'"
+      :live-trigger="snap?.trigger ?? null"
+    />
+
+    <!-- View A: Multi-Participant Live Overview (/monitor) -->
+    <template v-else-if="!showDetailView">
       <div class="board-header card">
         <div class="board-head-top">
-          <div>
+          <div class="board-title-block">
             <div class="title-row">
-              <h2>TCIPA 多人实时监控看板</h2>
-              <span class="ws-chip mono" :class="wsOk ? 'ws-ok' : 'ws-err'">
-                WS {{ wsOk ? '已连接' : '重连中' }}
-              </span>
+              <h2>{{ L('TCIPA 多人实时监控看板', 'TCIPA Multi-Participant Live Monitor') }}</h2>
             </div>
             <div class="sub">
-              支持多终端 / 多窗口并发测试；点击任意被试卡片查看实时 Hurst 拟合曲线、分类表现、打标日志与文件下载
+              {{
+                showGlobalTrigger
+                  ? L(
+                      '支持多终端 / 多窗口并发测试；点击任意被试卡片查看实时 Hurst 拟合曲线、分类表现、打标日志与文件下载',
+                      'Supports multi-device & multi-window concurrent sessions; tap any participant card for live Hurst fit, breakdown, trigger logs, and exports.',
+                    )
+                  : L(
+                      '支持多终端 / 多窗口并发测试；点击任意被试卡片查看实时 Hurst 拟合曲线、分类表现与文件下载',
+                      'Supports multi-device & multi-window concurrent sessions; tap any participant card for live Hurst fit, breakdown, and data exports.',
+                    )
+              }}
             </div>
           </div>
 
           <div class="summary-pills mono">
             <div class="sum-pill pill-active">
-              <span>正在测试</span>
+              <span>{{ L('正在测试', 'Active') }}</span>
               <strong>{{ snap?.active_count ?? 0 }}</strong>
             </div>
             <div class="sum-pill pill-inst">
-              <span>阅读指引</span>
+              <span>{{ L('试做指引', 'Practice') }}</span>
               <strong>{{ snap?.instructions_count ?? 0 }}</strong>
             </div>
             <div class="sum-pill pill-done">
-              <span>已结束</span>
+              <span>{{ L('已结束', 'Finished') }}</span>
               <strong>{{ snap?.finished_count ?? 0 }}</strong>
             </div>
-            <div class="sum-pill pill-trig">
-              <span>全局打标 ({{ snap?.trigger.mode ?? 'off' }})</span>
-              <strong>{{ snap?.trigger.stats.sent ?? 0 }} 次</strong>
+            <div v-if="showGlobalTrigger" class="sum-pill pill-trig">
+              <span>{{ L(`全局打标 (${globalTriggerMode})`, `Trigger (${globalTriggerMode})`) }}</span>
+              <strong>{{ snap?.trigger.stats.sent ?? 0 }} {{ L('次', 'sent') }}</strong>
             </div>
           </div>
         </div>
@@ -564,7 +662,7 @@ onUnmounted(() => {
               :class="{ active: filterTab === 'all' }"
               @click="filterTab = 'all'"
             >
-              全部 ({{ snap?.total_sessions ?? 0 }})
+              {{ L('全部', 'All') }} ({{ snap?.total_sessions ?? 0 }})
             </button>
             <button
               type="button"
@@ -572,7 +670,7 @@ onUnmounted(() => {
               :class="{ active: filterTab === 'active' }"
               @click="filterTab = 'active'"
             >
-              进行中 ({{ snap?.active_count ?? 0 }})
+              {{ L('进行中', 'Active') }} ({{ snap?.active_count ?? 0 }})
             </button>
             <button
               type="button"
@@ -580,7 +678,7 @@ onUnmounted(() => {
               :class="{ active: filterTab === 'instructions' }"
               @click="filterTab = 'instructions'"
             >
-              指引中 ({{ snap?.instructions_count ?? 0 }})
+              {{ L('指引中', 'Guide') }} ({{ snap?.instructions_count ?? 0 }})
             </button>
             <button
               type="button"
@@ -588,7 +686,7 @@ onUnmounted(() => {
               :class="{ active: filterTab === 'finished' }"
               @click="filterTab = 'finished'"
             >
-              已结束 ({{ snap?.finished_count ?? 0 }})
+              {{ L('已结束', 'Finished') }} ({{ snap?.finished_count ?? 0 }})
             </button>
           </div>
 
@@ -596,7 +694,7 @@ onUnmounted(() => {
             <input
               v-model="searchText"
               class="input search-input"
-              placeholder="搜索姓名 / 编号 / IP…"
+              :placeholder="L('搜索姓名 / 编号 / IP…', 'Search name / ID / IP...')"
             />
             <button
               class="btn btn-sm"
@@ -604,7 +702,7 @@ onUnmounted(() => {
               :disabled="actionBusy || (snap?.finished_count ?? 0) === 0"
               @click="handleClearFinished"
             >
-              清理已结束记录
+              {{ L('清理已结束记录', 'Clear Finished') }}
             </button>
           </div>
         </div>
@@ -624,7 +722,7 @@ onUnmounted(() => {
         >
           <div class="p-card-head">
             <div class="p-identity">
-              <strong class="p-title">{{ item.participant?.name || '未命名被试' }}</strong>
+              <strong class="p-title">{{ item.participant?.name || L('未命名被试', 'Unnamed Participant') }}</strong>
               <span class="p-pid mono">{{ item.participant?.participant_id || item.session_id }}</span>
             </div>
             <span class="status-tag" :class="stateBadgeFor(item.state).cls">
@@ -640,17 +738,19 @@ onUnmounted(() => {
 
           <div class="p-metrics">
             <div class="pm">
-              <span>进度</span>
-              <strong class="mono">{{ item.stats.total_trials }} 题 / {{ item.page_number }} 页</strong>
+              <span>{{ L('进度', 'Progress') }}</span>
+              <strong class="mono">
+                {{ L(`${item.stats.total_trials} 题 / ${item.page_number} 页`, `${item.stats.total_trials} / P${item.page_number}`) }}
+              </strong>
             </div>
             <div class="pm">
-              <span>正确率</span>
+              <span>{{ L('正确率', 'Accuracy') }}</span>
               <strong class="mono" :class="cardAccuracyClass(item)">
                 {{ item.stats.accuracy_pct.toFixed(1) }}%
               </strong>
             </div>
             <div class="pm">
-              <span>平均 RT</span>
+              <span>{{ L('平均 RT', 'Mean RT') }}</span>
               <strong class="mono">{{ (item.stats.mean_rt_seconds * 1000).toFixed(0) }} ms</strong>
             </div>
             <div class="pm">
@@ -670,14 +770,16 @@ onUnmounted(() => {
           <div class="p-card-foot">
             <span class="p-time mono">
               <template v-if="item.state === 'active'">
-                剩余 {{ formatClock(liveRemainingFor(item)) }}
+                {{ L('剩余', 'Left') }} {{ formatClock(liveRemainingFor(item)) }}
               </template>
               <template v-else-if="item.state === 'instructions'">
-                等待开始
+                {{ L('等待开始', 'Waiting') }}
               </template>
               <template v-else>
-                用时 {{ formatClock(item.summary?.elapsed_seconds ?? item.elapsed_seconds) }}
-                <span v-if="item.summary && Object.keys(item.summary.files || {}).length" class="file-dot">· 已存档</span>
+                {{ L('用时', 'Elapsed') }} {{ formatClock(item.summary?.elapsed_seconds ?? item.elapsed_seconds) }}
+                <span v-if="item.summary && Object.keys(item.summary.files || {}).length" class="file-dot">
+                  {{ L('· 已存档', '· Saved') }}
+                </span>
               </template>
             </span>
 
@@ -686,12 +788,12 @@ onUnmounted(() => {
                 v-if="item.state !== 'active'"
                 type="button"
                 class="remove-mini"
-                title="移除此记录"
+                :title="L('移除此记录', 'Remove record')"
                 @click.stop="handleRemoveSession(item.session_id)"
               >
-                移除
+                {{ L('移除', 'Remove') }}
               </button>
-              <span class="detail-link">查看详情 →</span>
+              <span class="detail-link">{{ L('查看详情 →', 'Details →') }}</span>
             </div>
           </div>
         </article>
@@ -699,28 +801,44 @@ onUnmounted(() => {
 
       <div v-else class="card empty-board">
         <template v-if="!sessions.length">
-          <h3>当前暂无被试正在测试</h3>
+          <h3>{{ L('当前暂无被试正在测试', 'No Active Participants Yet') }}</h3>
           <p>
-            请在主窗口或同一局域网下的多台设备打开本平台并开始实验；所有被试的实时状态会自动汇总在此看板中。
+            {{
+              L(
+                '请在主窗口或同一局域网下的多台设备打开本平台并开始实验；所有被试的实时状态会自动汇总在此看板中。',
+                'Start a session from the main console or any device on the same network; live participant metrics will appear here automatically.',
+              )
+            }}
           </p>
         </template>
         <template v-else>
-          <h3>没有符合当前筛选条件的被试记录</h3>
-          <p>请切换上方状态标签或清空搜索关键词。</p>
+          <h3>{{ L('没有符合当前筛选条件的被试记录', 'No Matching Participants') }}</h3>
+          <p>{{ L('请切换上方状态标签或清空搜索关键词。', 'Switch the status filter above or clear your search query.') }}</p>
         </template>
       </div>
     </template>
 
-    <!-- ==================== 视图 B：单人实时详情 / 实验结果摘要 ==================== -->
+    <!-- View B: Single-Participant Live Detail / Experiment Summary -->
     <template v-else>
-      <!-- 多人模式下顶部返回总览 + 快速切换条 -->
       <div v-if="!isSummaryMode" class="detail-nav card">
-        <button class="btn btn-sm" type="button" @click="backToOverview">
-          ← 返回多人总览 (Esc)
-        </button>
+        <div class="detail-nav-top">
+          <button class="btn btn-sm" type="button" @click="backToOverview">
+            {{ L('← 返回多人总览 (Esc)', '← All Participants (Esc)') }}
+          </button>
+
+          <button
+            v-if="canRemoveSelected && selectedSessionId"
+            class="btn btn-sm"
+            type="button"
+            :disabled="actionBusy"
+            @click="handleRemoveSession(selectedSessionId)"
+          >
+            {{ L('移除此记录', 'Remove Record') }}
+          </button>
+        </div>
 
         <div class="quick-switcher">
-          <span class="qs-label">切换被试：</span>
+          <span class="qs-label">{{ L('切换被试：', 'Switch:') }}</span>
           <button
             v-for="item in sessions"
             :key="item.session_id"
@@ -734,71 +852,64 @@ onUnmounted(() => {
             <span v-if="shortStartTime(item.created_at)" class="mono qs-trials">
               {{ shortStartTime(item.created_at) }}
             </span>
-            <span class="mono qs-trials">{{ item.stats.total_trials }}题</span>
+            <span class="mono qs-trials">{{ item.stats.total_trials }}{{ L('题', 't') }}</span>
           </button>
         </div>
-
-        <button
-          v-if="canRemoveSelected && selectedSessionId"
-          class="btn btn-sm"
-          type="button"
-          :disabled="actionBusy"
-          @click="handleRemoveSession(selectedSessionId)"
-        >
-          移除此记录
-        </button>
       </div>
 
-      <!-- 顶部状态与核心 KPI -->
       <div class="mon-header card">
         <div class="head-top">
           <div class="head-left">
             <div class="title-row">
               <span class="status-tag" :class="stateBadge.cls">{{ stateBadge.text }}</span>
               <h2>
-                {{ isSummaryMode ? '实验结果摘要与分析' : '被试实时详情与结果摘要' }}
+                {{
+                  isSummaryMode
+                    ? L('实验结果摘要与分析', 'Experiment Summary & Analysis')
+                    : L('被试实时详情与结果摘要', 'Live Participant Detail & Summary')
+                }}
                 <span v-if="participant?.name" class="p-name">· {{ participant.name }}</span>
               </h2>
             </div>
             <div class="sub mono">
-              <span v-if="participant?.participant_id">编号: {{ participant.participant_id }} · </span>
-              <span v-if="detailClientIp">终端: {{ detailClientIp }} · </span>
-              <span>第 {{ pageCount }} 页</span>
+              <span v-if="participant?.participant_id">{{ L('编号:', 'ID:') }} {{ participant.participant_id }} · </span>
+              <span v-if="detailClientIp">{{ L('终端:', 'Client:') }} {{ detailClientIp }} · </span>
+              <span>{{ L(`第 ${pageCount} 页`, `Page ${pageCount}`) }}</span>
               <template v-if="!isSummaryMode">
-                · WS: <span :class="wsOk ? 'ok' : 'err'">{{ wsOk ? '已连接' : '重连中' }}</span>
+                · WS: <span :class="wsOk ? 'ok' : 'err'">{{ wsOk ? L('已连接', 'Connected') : L('重连中', 'Reconnecting') }}</span>
               </template>
             </div>
           </div>
 
           <div v-if="isSummaryMode" class="head-actions">
             <button class="btn btn-primary" type="button" @click="emit('done')">
-              返回开始界面 (Space / Enter)
+              {{ L('返回开始界面 (Space / Enter)', 'Back to Setup (Space / Enter)') }}
             </button>
           </div>
         </div>
 
         <div class="kpi-grid">
           <div class="m-kpi">
-            <span class="kpi-label">完成试次 / 页数</span>
-            <strong class="mono">{{ totalTrials }} 题 / {{ pageCount }} 页</strong>
+            <span class="kpi-label">{{ L('完成试次 / 页数', 'Trials / Pages') }}</span>
+            <strong class="mono">{{ L(`${totalTrials} 题 / ${pageCount} 页`, `${totalTrials} / P${pageCount}`) }}</strong>
           </div>
           <div class="m-kpi">
-            <span class="kpi-label">总正确率</span>
+            <span class="kpi-label">{{ L('总正确率', 'Overall Accuracy') }}</span>
             <strong class="mono">
               {{ accuracyPct.toFixed(1) }}%
               <small class="kpi-sub">({{ correctCount }}/{{ totalTrials }})</small>
             </strong>
           </div>
           <div class="m-kpi">
-            <span class="kpi-label">平均反应时 (RT)</span>
+            <span class="kpi-label">{{ L('平均反应时 (RT)', 'Mean Reaction Time') }}</span>
             <strong class="mono">{{ (meanRtSeconds * 1000).toFixed(1) }} ms</strong>
           </div>
           <div class="m-kpi">
-            <span class="kpi-label">在线 Hurst H ({{ hurst.fit_method }})</span>
+            <span class="kpi-label">{{ L(`在线 Hurst H (${hurst.fit_method})`, `Online Hurst H (${hurst.fit_method})`) }}</span>
             <strong class="mono">{{ hurst.fit ? hurst.fit.slope.toFixed(4) : '--' }}</strong>
           </div>
           <div class="m-kpi">
-            <span class="kpi-label">拟合 R² / MSE</span>
+            <span class="kpi-label">{{ L('拟合 R² / MSE', 'Fit R² / MSE') }}</span>
             <strong class="mono">
               {{ hurst.fit?.r2 !== null && hurst.fit?.r2 !== undefined ? hurst.fit.r2.toFixed(3) : '--' }}
               /
@@ -812,14 +923,24 @@ onUnmounted(() => {
         </div>
       </div>
 
-      <!-- 中段：Hurst 拟合图 + 决策分类表现 & 数据文件下载 -->
       <div class="mon-grid">
         <section class="card plot-card">
           <div class="sec-head">
-            <h3>在线修正 R/S 双对数拟合 (log10(m) vs log10(R/S))</h3>
+            <h3>
+              {{
+                L(
+                  '在线修正 R/S 双对数拟合 (log10(m) vs log10(R/S))',
+                  'Online Modified R/S Log-Log Fit (log10(m) vs log10(R/S))',
+                )
+              }}
+            </h3>
             <span class="mono sec-sub">
-              m={{ hurst.count }} · 有效点={{ hurst.points }} · MAE={{ hurst.mae?.toFixed(5) ?? '--' }}
+              m={{ hurst.count }} · {{ L('有效点', 'pts') }}={{ hurst.points }} · MAE={{ hurst.mae?.toFixed(5) ?? '--' }}
             </span>
+          </div>
+          <div class="plot-legend">
+            <span class="leg-item"><span class="leg-dot" />{{ L('R/S 样本点', 'R/S Points') }}</span>
+            <span class="leg-item"><span class="leg-line" />{{ L(`${hurst.fit_method} 拟合线`, `${hurst.fit_method} Fit Line`) }}</span>
           </div>
           <canvas ref="canvasRef" class="hurst-canvas" />
         </section>
@@ -827,48 +948,52 @@ onUnmounted(() => {
         <div class="right-stack">
           <section class="card">
             <div class="sec-head">
-              <h3>各决策分类表现</h3>
-              <span class="sec-sub">按理想判决分类统计</span>
+              <h3>{{ L('各决策分类表现', 'Per-Decision Breakdown') }}</h3>
+              <span class="sec-sub">{{ L('按理想判决分类统计', 'Grouped by ideal decision') }}</span>
             </div>
-            <table class="tbl">
-              <thead>
-                <tr>
-                  <th>决策类型</th>
-                  <th>题数</th>
-                  <th>正确</th>
-                  <th>正确率</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr v-for="item in DECISION_META" :key="item.key">
-                  <td>
-                    <span class="dec-pill" :class="item.cls">{{ item.name }}</span>
-                    <span class="dec-desc">{{ item.desc }}</span>
-                  </td>
-                  <td class="mono">{{ perDecision[item.key].total }}</td>
-                  <td class="mono">{{ perDecision[item.key].correct }}</td>
-                  <td>
-                    <div class="acc-cell">
-                      <span class="mono acc-num">{{ perDecision[item.key].accuracy_pct.toFixed(1) }}%</span>
-                      <div class="acc-bar">
-                        <div
-                          class="acc-fill"
-                          :class="item.cls"
-                          :style="{ width: `${Math.min(100, Math.max(0, perDecision[item.key].accuracy_pct))}%` }"
-                        />
+            <div class="tbl-wrap">
+              <table class="tbl">
+                <thead>
+                  <tr>
+                    <th>{{ L('决策类型', 'Decision') }}</th>
+                    <th>{{ L('题数', 'Trials') }}</th>
+                    <th>{{ L('正确', 'Correct') }}</th>
+                    <th>{{ L('正确率', 'Accuracy') }}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr v-for="item in decisionMeta" :key="item.key">
+                    <td>
+                      <div class="dec-cell">
+                        <span class="dec-pill" :class="item.cls">{{ item.name }}</span>
+                        <span class="dec-desc">{{ item.desc }}</span>
                       </div>
-                    </div>
-                  </td>
-                </tr>
-              </tbody>
-            </table>
+                    </td>
+                    <td class="mono">{{ perDecision[item.key].total }}</td>
+                    <td class="mono">{{ perDecision[item.key].correct }}</td>
+                    <td>
+                      <div class="acc-cell">
+                        <span class="mono acc-num">{{ perDecision[item.key].accuracy_pct.toFixed(1) }}%</span>
+                        <div class="acc-bar">
+                          <div
+                            class="acc-fill"
+                            :class="item.cls"
+                            :style="{ width: `${Math.min(100, Math.max(0, perDecision[item.key].accuracy_pct))}%` }"
+                          />
+                        </div>
+                      </div>
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
           </section>
 
           <section class="card">
             <div class="sec-head">
-              <h3>数据文件下载</h3>
+              <h3>{{ L('数据文件下载', 'Data Exports') }}</h3>
               <span class="sec-sub mono">
-                {{ downloadFolder ? `data/${downloadFolder}/` : 'CSV / 元数据 JSON' }}
+                {{ downloadFolder ? `data/${downloadFolder}/` : L('CSV / 元数据 JSON', 'CSV / Metadata JSON') }}
               </span>
             </div>
             <div v-if="downloadableFiles.length" class="dl-links">
@@ -879,29 +1004,33 @@ onUnmounted(() => {
                 :href="file.url"
                 :download="file.basename"
               >
-                <span>下载 {{ file.label }}</span>
+                <span>{{ L('下载', 'Download') }} {{ file.label }}</span>
                 <span class="mono dl-name">{{ file.basename }}</span>
               </a>
             </div>
             <div v-else class="dl-empty">
-              实验完成或安全中止后，将自动在此生成可下载的 CSV 与 JSON 结果文件。
+              {{
+                L(
+                  '实验完成或安全中止后，将自动在此生成可下载的 CSV 与 JSON 结果文件。',
+                  'Downloadable CSV and JSON result files will appear here once the session finishes or is safely aborted.',
+                )
+              }}
             </div>
           </section>
         </div>
       </div>
 
-      <!-- 底段：硬件打标统计 + 实时事件流 -->
-      <section class="card trig-card">
+      <section v-if="showDetailTrigger" class="card trig-card">
         <div class="sec-head trig-head">
           <div class="trig-title">
-            <h3>硬件打标统计与事件流</h3>
+            <h3>{{ L('硬件打标统计与事件流', 'Hardware Trigger Stats & Event Log') }}</h3>
             <span class="mode-chip mono">{{ trigger.mode }} · {{ trigger.strategy }}</span>
           </div>
           <div class="trig-summary mono">
-            <span>已发送: <strong>{{ trigger.stats.sent }}</strong></span>
-            <span>间隔保护跳过: <strong>{{ trigger.stats.throttled }}</strong></span>
-            <span>发送异常: <strong>{{ trigger.stats.error }}</strong></span>
-            <span>未开启/离线: <strong>{{ trigger.stats.skipped_off }}</strong></span>
+            <span>{{ L('已发送:', 'Sent:') }} <strong>{{ trigger.stats.sent }}</strong></span>
+            <span>{{ L('间隔保护跳过:', 'Throttled:') }} <strong>{{ trigger.stats.throttled }}</strong></span>
+            <span>{{ L('发送异常:', 'Errors:') }} <strong>{{ trigger.stats.error }}</strong></span>
+            <span>{{ L('未开启/离线:', 'Off/Offline:') }} <strong>{{ trigger.stats.skipped_off }}</strong></span>
           </div>
         </div>
 
@@ -915,9 +1044,11 @@ onUnmounted(() => {
             <span class="ev-code">T{{ ev.code }}</span>
             <span class="ev-label">{{ ev.label }}</span>
             <span class="ev-lat">{{ ev.latency_ms.toFixed(2) }} ms</span>
-            <span class="ev-st" :class="ev.status">{{ ev.status }}</span>
+            <span class="ev-st" :class="ev.status">{{ eventStatusLabel(ev.status) }}</span>
           </div>
-          <div v-if="!reversedEvents.length" class="empty">暂无打标事件记录</div>
+          <div v-if="!reversedEvents.length" class="empty">
+            {{ L('暂无打标事件记录', 'No trigger events recorded yet') }}
+          </div>
         </div>
       </section>
     </template>
@@ -943,7 +1074,82 @@ onUnmounted(() => {
   font-size: 13px;
 }
 
-/* ==================== 多人总览样式 ==================== */
+.admin-nav {
+  padding: 8px 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+
+.admin-tabs {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.admin-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 14px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-sub);
+  font-size: 13.5px;
+  font-weight: 600;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: background 0.14s, color 0.14s, border-color 0.14s;
+}
+
+.admin-tab:hover {
+  background: var(--bg-subtle);
+  color: var(--text-main);
+}
+
+.admin-tab.active {
+  background: #eff6ff;
+  border-color: #93c5fd;
+  color: #1d4ed8;
+}
+
+.tab-badge {
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--primary);
+  color: #ffffff;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.tab-mode-chip {
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.chip-trig-off {
+  background: #e2e8f0;
+  color: #475569;
+}
+
+.chip-trig-on {
+  background: #dcfce7;
+  color: #166534;
+}
+
+.admin-nav-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* ==================== Multi-Participant Overview ==================== */
 .board-header {
   display: flex;
   flex-direction: column;
@@ -956,6 +1162,11 @@ onUnmounted(() => {
   justify-content: space-between;
   align-items: center;
   gap: 14px;
+}
+
+.board-title-block {
+  min-width: 0;
+  flex: 1 1 320px;
 }
 
 .ws-chip {
@@ -1043,6 +1254,7 @@ onUnmounted(() => {
   font-size: 12px;
   font-weight: 600;
   cursor: pointer;
+  touch-action: manipulation;
 }
 
 .ftab:hover {
@@ -1058,6 +1270,7 @@ onUnmounted(() => {
 .toolbar-right {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
 }
 
@@ -1147,6 +1360,7 @@ onUnmounted(() => {
 .p-meta {
   font-size: 11px;
   color: var(--text-sub);
+  word-break: break-word;
 }
 
 .p-metrics {
@@ -1214,6 +1428,7 @@ onUnmounted(() => {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
   padding-top: 8px;
   border-top: 1px solid var(--border);
@@ -1273,7 +1488,7 @@ onUnmounted(() => {
   color: var(--text-muted);
 }
 
-/* ==================== 详情导航条 ==================== */
+/* ==================== Detail Nav & Switcher ==================== */
 .detail-nav {
   display: flex;
   align-items: center;
@@ -1283,18 +1498,27 @@ onUnmounted(() => {
   padding: 12px 16px;
 }
 
+.detail-nav-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
 .quick-switcher {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 6px;
   flex: 1;
+  min-width: 0;
 }
 
 .qs-label {
   font-size: 12px;
   color: var(--text-sub);
   font-weight: 600;
+  white-space: nowrap;
 }
 
 .qs-chip {
@@ -1308,6 +1532,8 @@ onUnmounted(() => {
   color: var(--text-main);
   font-size: 12px;
   cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .qs-chip:hover {
@@ -1349,7 +1575,7 @@ onUnmounted(() => {
   color: var(--text-muted);
 }
 
-/* ==================== 单人详情 / 结果摘要样式 ==================== */
+/* ==================== Single Detail & Summary ==================== */
 .mon-header {
   display: flex;
   flex-direction: column;
@@ -1421,6 +1647,7 @@ onUnmounted(() => {
   margin-top: 4px;
   font-size: 12px;
   color: var(--text-sub);
+  word-break: break-word;
 }
 
 .sub .ok {
@@ -1445,7 +1672,7 @@ onUnmounted(() => {
   }
 }
 
-@media (max-width: 600px) {
+@media (max-width: 640px) {
   .kpi-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
@@ -1459,6 +1686,7 @@ onUnmounted(() => {
   display: flex;
   flex-direction: column;
   gap: 3px;
+  min-width: 0;
 }
 
 .kpi-label {
@@ -1469,6 +1697,7 @@ onUnmounted(() => {
 .m-kpi strong {
   font-size: 15px;
   color: var(--text-main);
+  word-break: break-word;
 }
 
 .kpi-sub {
@@ -1484,7 +1713,7 @@ onUnmounted(() => {
   align-items: start;
 }
 
-@media (max-width: 960px) {
+@media (max-width: 900px) {
   .mon-grid {
     grid-template-columns: 1fr;
   }
@@ -1494,6 +1723,11 @@ onUnmounted(() => {
   display: flex;
   flex-direction: column;
   gap: 16px;
+  min-width: 0;
+}
+
+.plot-card {
+  min-width: 0;
 }
 
 .sec-head {
@@ -1516,6 +1750,34 @@ onUnmounted(() => {
   color: var(--text-sub);
 }
 
+.plot-legend {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin-bottom: 8px;
+  font-size: 11px;
+  color: var(--text-sub);
+}
+
+.leg-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.leg-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: #2458a6;
+}
+
+.leg-line {
+  width: 14px;
+  height: 2px;
+  background: #dc2626;
+}
+
 .hurst-canvas {
   width: 100%;
   height: 360px;
@@ -1524,8 +1786,15 @@ onUnmounted(() => {
   border-radius: 6px;
 }
 
+.tbl-wrap {
+  width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
 .tbl {
   width: 100%;
+  min-width: 340px;
   border-collapse: collapse;
   font-size: 13px;
 }
@@ -1541,6 +1810,14 @@ onUnmounted(() => {
 .tbl th {
   font-size: 12px;
   color: var(--text-sub);
+  white-space: nowrap;
+}
+
+.dec-cell {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 6px;
 }
 
 .dec-pill {
@@ -1549,7 +1826,7 @@ onUnmounted(() => {
   border-radius: 999px;
   font-size: 11px;
   font-weight: 700;
-  margin-right: 6px;
+  white-space: nowrap;
 }
 
 .dec-pill.dec-i {
@@ -1576,7 +1853,7 @@ onUnmounted(() => {
   display: flex;
   flex-direction: column;
   gap: 4px;
-  min-width: 84px;
+  min-width: 80px;
 }
 
 .acc-num {
@@ -1647,6 +1924,7 @@ onUnmounted(() => {
 .trig-title {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
 }
 
@@ -1663,7 +1941,7 @@ onUnmounted(() => {
 .trig-summary {
   display: flex;
   flex-wrap: wrap;
-  gap: 14px;
+  gap: 8px 14px;
   font-size: 12px;
   color: var(--text-sub);
 }
@@ -1675,6 +1953,7 @@ onUnmounted(() => {
 .event-list {
   max-height: 240px;
   overflow-y: auto;
+  overflow-x: auto;
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -1683,7 +1962,7 @@ onUnmounted(() => {
 
 .ev-row {
   display: grid;
-  grid-template-columns: 92px 48px 1fr 72px 84px;
+  grid-template-columns: 92px 48px minmax(80px, 1fr) 72px 84px;
   gap: 8px;
   align-items: center;
   padding: 5px 10px;
@@ -1692,14 +1971,10 @@ onUnmounted(() => {
   border: 1px solid var(--border);
 }
 
-@media (max-width: 680px) {
-  .ev-row {
-    grid-template-columns: 82px 42px 1fr 74px;
-  }
-
-  .ev-lat {
-    display: none;
-  }
+.ev-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .ev-code {
@@ -1717,6 +1992,7 @@ onUnmounted(() => {
   padding: 1px 6px;
   border-radius: 999px;
   font-size: 11px;
+  white-space: nowrap;
 }
 
 .ev-st.sent {
@@ -1744,5 +2020,85 @@ onUnmounted(() => {
   color: var(--text-muted);
   padding: 18px;
   text-align: center;
+}
+
+/* ==================== Mobile & Tablet Responsive ==================== */
+@media (max-width: 900px) {
+  .mon-shell {
+    padding: 12px 12px 24px;
+    gap: 12px;
+  }
+
+  .detail-nav {
+    flex-direction: column;
+    align-items: stretch;
+    padding: 10px 12px;
+    gap: 8px;
+  }
+
+  .quick-switcher {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    padding-bottom: 4px;
+  }
+}
+
+@media (max-width: 680px) {
+  .ev-row {
+    grid-template-columns: 76px 40px minmax(60px, 1fr) 70px;
+    gap: 6px;
+    padding: 5px 8px;
+    font-size: 11px;
+  }
+
+  .ev-lat {
+    display: none;
+  }
+}
+
+@media (max-width: 640px) {
+  .mon-header h2,
+  .board-header h2 {
+    font-size: 17px;
+  }
+
+  .summary-pills {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    width: 100%;
+  }
+
+  .toolbar-right {
+    width: 100%;
+  }
+
+  .search-input {
+    flex: 1;
+    width: auto;
+    min-width: 150px;
+  }
+
+  .head-actions {
+    width: 100%;
+  }
+
+  .head-actions .btn {
+    width: 100%;
+  }
+
+  .hurst-canvas {
+    height: 250px;
+  }
+
+  .dl-btn {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 4px;
+  }
+
+  .dl-name {
+    max-width: 100%;
+  }
 }
 </style>

@@ -448,6 +448,7 @@ class TcipaSessionManager:
                 "sessions": sessions_data,
                 "participant": primary["participant"],
                 "config": primary["config"],
+                "default_config": self._config.to_dict(),
                 "page_number": primary["page_number"],
                 "active_index": primary["active_index"],
                 "remaining_seconds": primary["remaining_seconds"],
@@ -471,6 +472,7 @@ class TcipaSessionManager:
             "sessions": [],
             "participant": None,
             "config": self._config.to_dict(),
+            "default_config": self._config.to_dict(),
             "page_number": 0,
             "active_index": 0,
             "remaining_seconds": float(self._config.duration_seconds),
@@ -494,6 +496,16 @@ class TcipaSessionManager:
     def monitor_snapshot(self) -> dict[str, Any]:
         with self._lock:
             return self._monitor_snapshot_unlocked()
+
+    def get_session_detail(self, session_id: str) -> dict[str, Any]:
+        with self._lock:
+            sess = self._resolve_session_unlocked(session_id)
+            global_trig = self.trigger.status()
+            snap = sess.snapshot(global_trig)
+            snap["page"] = (
+                sess.serialize_page(sess.page) if sess.page is not None else None
+            )
+            return snap
 
     def start_session(
         self,

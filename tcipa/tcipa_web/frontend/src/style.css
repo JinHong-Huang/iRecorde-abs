@@ -28,10 +28,23 @@ body,
   padding: 0;
   width: 100%;
   height: 100%;
+  height: 100dvh;
   background: var(--bg-page);
   color: var(--text-main);
   font-family: var(--font-sans);
   -webkit-font-smoothing: antialiased;
+  -webkit-text-size-adjust: 100%;
+  -webkit-tap-highlight-color: transparent;
+}
+
+html,
+body {
+  overflow-x: hidden;
+}
+
+button {
+  touch-action: manipulation;
+  font-family: inherit;
 }
 
 .mono {
@@ -59,6 +72,7 @@ body,
   font-size: 13px;
   font-weight: 500;
   cursor: pointer;
+  touch-action: manipulation;
   transition: background 0.12s, border-color 0.12s, transform 0.08s;
 }
 
@@ -97,6 +111,44 @@ body,
   font-size: 12px;
 }
 
+.lang-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-subtle);
+  color: var(--text-sub);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  touch-action: manipulation;
+  white-space: nowrap;
+  transition: background 0.12s, border-color 0.12s;
+}
+
+.lang-toggle:hover {
+  background: #eff6ff;
+  border-color: #93c5fd;
+  color: var(--primary);
+}
+
+.lang-toggle .lang-opt {
+  opacity: 0.55;
+  transition: opacity 0.12s, color 0.12s;
+}
+
+.lang-toggle .lang-opt.active {
+  opacity: 1;
+  color: var(--primary);
+  font-weight: 800;
+}
+
+.lang-toggle .lang-sep {
+  opacity: 0.35;
+}
+
 .input,
 .select {
   width: 100%;
@@ -121,4 +173,30 @@ body,
   font-weight: 600;
   color: var(--text-sub);
   margin-bottom: 5px;
+}
+
+@media (max-width: 768px) {
+  .card {
+    padding: 14px;
+  }
+
+  .input,
+  .select {
+    min-height: 40px;
+    font-size: 16px;
+  }
+
+  .btn {
+    min-height: 40px;
+  }
+
+  .btn-sm {
+    min-height: 34px;
+    padding: 6px 10px;
+  }
+
+  .lang-toggle {
+    min-height: 34px;
+    padding: 5px 10px;
+  }
 }

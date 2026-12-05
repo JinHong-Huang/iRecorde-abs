@@ -245,3 +245,11 @@ export const LOBE_LABELS: Record<BrainLobe, string> = {
   temporal: '颞叶 Temporal',
   occipital: '枕叶 Occipital',
 }
+
+export const LOBE_LABELS_EN: Record<BrainLobe, string> = {
+  frontal: 'Frontal',
+  central: 'Central',
+  parietal: 'Parietal',
+  temporal: 'Temporal',
+  occipital: 'Occipital',
+}

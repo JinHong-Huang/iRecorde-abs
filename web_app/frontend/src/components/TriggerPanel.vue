@@ -1,8 +1,10 @@
 <script setup lang="ts">
 import { onMounted, ref, watch } from 'vue'
+import { useI18n } from '../i18n'
 import { useSessionStore } from '../stores/session'
 
 const store = useSessionStore()
+const { L } = useI18n()
 
 const kind = ref<'wired' | 'wireless' | 'light_stimulator'>(store.settings.trigger.kind)
 const selectedPort = ref(store.settings.trigger.port)
@@ -41,23 +43,23 @@ async function handleConnect() {
 <template>
   <div class="trigger-panel">
     <div class="section">
-      <label class="field-label">Trigger / 刺激器类型</label>
+      <label class="field-label">{{ L('Trigger / 刺激器类型', 'Trigger / Stimulator Type') }}</label>
       <select
         v-model="kind"
         class="select"
         :disabled="store.triggerStatus.connected"
         @change="saveTriggerPrefs"
       >
-        <option value="wired">TriggerBox Wired (有线)</option>
-        <option value="wireless">TriggerBox Wireless (无线)</option>
-        <option value="light_stimulator">LightStimulator (光刺激器)</option>
+        <option value="wired">{{ L('TriggerBox Wired (有线)', 'TriggerBox Wired') }}</option>
+        <option value="wireless">{{ L('TriggerBox Wireless (无线)', 'TriggerBox Wireless') }}</option>
+        <option value="light_stimulator">{{ L('LightStimulator (光刺激器)', 'LightStimulator') }}</option>
       </select>
     </div>
 
     <div class="section">
       <div class="row-between">
-        <label class="field-label">串口</label>
-        <button class="btn btn-sm" @click="store.refreshTriggerPorts()">刷新串口</button>
+        <label class="field-label">{{ L('串口', 'Serial Port') }}</label>
+        <button class="btn btn-sm" @click="store.refreshTriggerPorts()">{{ L('刷新串口', 'Refresh') }}</button>
       </div>
       <select
         v-model="selectedPort"
@@ -65,7 +67,7 @@ async function handleConnect() {
         :disabled="store.triggerStatus.connected"
         @change="saveTriggerPrefs"
       >
-        <option value="">自动识别设备串口</option>
+        <option value="">{{ L('自动识别设备串口', 'Auto-detect serial port') }}</option>
         <option v-for="p in store.triggerPorts" :key="p.id" :value="p.id">
           {{ p.label }}
         </option>
@@ -79,7 +81,7 @@ async function handleConnect() {
         style="width: 100%"
         @click="handleConnect"
       >
-        连接 Trigger 设备
+        {{ L('连接 Trigger 设备', 'Connect Trigger') }}
       </button>
       <button
         v-else
@@ -87,7 +89,7 @@ async function handleConnect() {
         style="width: 100%"
         @click="store.disconnectTrigger()"
       >
-        断开 ({{ store.triggerStatus.port }})
+        {{ L('断开', 'Disconnect') }} ({{ store.triggerStatus.port }})
       </button>
     </div>
 
@@ -95,7 +97,7 @@ async function handleConnect() {
       v-if="store.triggerStatus.connected && store.triggerStatus.kind !== 'light_stimulator'"
       class="card"
     >
-      <div class="field-label" style="margin-bottom: 8px">发送事件标记 (Marker)</div>
+      <div class="field-label" style="margin-bottom: 8px">{{ L('发送事件标记 (Marker)', 'Send Event Marker') }}</div>
       <div class="quick-grid">
         <button
           v-for="code in [1, 2, 3, 4, 5, 6, 7, 8]"
@@ -115,7 +117,7 @@ async function handleConnect() {
           class="input"
         />
         <button class="btn btn-primary btn-sm" @click="store.sendTriggerMarker(customMarker)">
-          发送
+          {{ L('发送', 'Send') }}
         </button>
       </div>
     </div>
@@ -124,11 +126,11 @@ async function handleConnect() {
       v-if="store.triggerStatus.connected && store.triggerStatus.kind === 'light_stimulator'"
       class="card"
     >
-      <div class="field-label" style="margin-bottom: 8px">光刺激器控制</div>
+      <div class="field-label" style="margin-bottom: 8px">{{ L('光刺激器控制', 'Light Stimulator Control') }}</div>
       <div class="custom-row" style="margin-bottom: 10px">
         <input v-model.number="erpFreq" type="number" step="0.1" min="0" max="100" class="input" />
         <button class="btn btn-sm" @click="store.setLightStimulator('erp', vepFreqs, erpFreq)">
-          ERP 模式
+          {{ L('ERP 模式', 'ERP Mode') }}
         </button>
       </div>
       <div class="vep-grid">
@@ -149,7 +151,7 @@ async function handleConnect() {
         style="width: 100%; margin-top: 8px"
         @click="store.setLightStimulator('vep', vepFreqs, erpFreq)"
       >
-        应用 VEP 频率
+        {{ L('应用 VEP 频率', 'Apply VEP Frequencies') }}
       </button>
     </div>
   </div>

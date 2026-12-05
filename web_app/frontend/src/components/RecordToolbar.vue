@@ -1,8 +1,10 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
+import { useI18n } from '../i18n'
 import { useSessionStore } from '../stores/session'
 
 const store = useSessionStore()
+const { L } = useI18n()
 
 const filename = ref('')
 const customMarker = ref('EVENT')
@@ -19,7 +21,7 @@ async function copyDataDir(): Promise<void> {
       copiedDir.value = false
     }, 1500)
   } catch {
-    store.addLog(`数据目录：${dataDir.value}`)
+    store.addLog(L(`数据目录：${dataDir.value}`, `Data dir: ${dataDir.value}`))
   }
 }
 </script>
@@ -32,7 +34,7 @@ async function copyDataDir(): Promise<void> {
           v-model="filename"
           type="text"
           class="input file-input"
-          placeholder="BDF 文件名 (自动附带时间戳，留空用设备名)"
+          :placeholder="L('BDF 文件名 (自动附带时间戳，留空用设备名)', 'BDF filename prefix (auto-timestamped)')"
           :disabled="!store.isSignal || store.status.bdf.active"
         />
         <button
@@ -41,14 +43,14 @@ async function copyDataDir(): Promise<void> {
           :disabled="!store.isSignal"
           @click="store.startBdf(filename)"
         >
-          开始录 BDF
+          {{ L('开始录 BDF', 'Record BDF') }}
         </button>
         <button
           v-else
           class="btn btn-danger btn-sm"
           @click="store.stopBdf()"
         >
-          停止录制 ({{ store.status.bdf.elapsed_sec.toFixed(0) }}s)
+          {{ L('停止录制', 'Stop Rec') }} ({{ store.status.bdf.elapsed_sec.toFixed(0) }}s)
         </button>
 
         <template v-if="store.status.bdf.active">
@@ -58,14 +60,14 @@ async function copyDataDir(): Promise<void> {
             v-model="customMarker"
             type="text"
             class="input marker-input"
-            placeholder="自定义标记"
+            :placeholder="L('自定义标记', 'Custom marker')"
           />
           <button
             class="btn btn-sm"
             :disabled="!customMarker.trim()"
             @click="store.sendBdfMarker(customMarker.trim())"
           >
-            打标
+            {{ L('打标', 'Mark') }}
           </button>
         </template>
       </template>
@@ -79,7 +81,7 @@ async function copyDataDir(): Promise<void> {
         :disabled="!store.isSignal"
         @click="store.toggleLsl(!store.status.lsl_active)"
       >
-        {{ store.status.lsl_active ? 'LSL 推流中 (点击关闭)' : '开启 LSL 推流' }}
+        {{ store.status.lsl_active ? L('LSL 推流中 (点击关闭)', 'LSL Streaming (Stop)') : L('开启 LSL 推流', 'Start LSL') }}
       </button>
       <span v-if="store.status.bdf.active && store.status.bdf.path" class="path-tip mono" :title="store.status.bdf.path">
         {{ store.status.bdf.path }}
@@ -87,10 +89,15 @@ async function copyDataDir(): Promise<void> {
       <button
         v-else-if="dataDir"
         class="data-dir-chip mono"
-        :title="`点击复制数据目录路径：${dataDir}（更新软件时保留此文件夹即可保留设置、电极方案与录像）`"
+        :title="
+          L(
+            `点击复制数据目录路径：${dataDir}（更新软件时保留此文件夹即可保留设置、电极方案与录像）`,
+            `Click to copy data folder: ${dataDir} (keep this folder when updating)`,
+          )
+        "
         @click="copyDataDir"
       >
-        <span class="data-dir-label">{{ copiedDir ? '已复制路径' : '数据目录' }}:</span>
+        <span class="data-dir-label">{{ copiedDir ? L('已复制路径', 'Copied') : L('数据目录', 'Data Dir') }}:</span>
         <span class="data-dir-path">{{ dataDir }}</span>
       </button>
     </div>
@@ -168,5 +175,29 @@ async function copyDataDir(): Promise<void> {
   white-space: nowrap;
   direction: rtl;
   text-align: left;
+}
+
+@media (max-width: 768px) {
+  .record-bar {
+    padding: 6px 8px;
+    gap: 6px;
+  }
+
+  .rec-group {
+    width: 100%;
+    gap: 6px;
+  }
+
+  .file-input {
+    flex: 1;
+    min-width: 140px;
+    width: auto;
+  }
+
+  .data-dir-chip {
+    max-width: 100%;
+    flex: 1;
+    min-width: 0;
+  }
 }
 </style>

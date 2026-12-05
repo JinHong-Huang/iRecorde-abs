@@ -1,10 +1,12 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { findElectrodeCoord } from '../data/montage1020'
+import { useI18n } from '../i18n'
 import { useSessionStore } from '../stores/session'
 import ScalpMontage from './ScalpMontage.vue'
 
 const store = useSessionStore()
+const { L } = useI18n()
 const viewMode = ref<'scalp' | 'grid'>(store.settings.impedance.view_mode)
 
 watch(
@@ -61,10 +63,10 @@ function formatClock(ms: number | null): string {
 
 function formatAgeSec(ms: number): string {
   const sec = Math.max(0, ms) / 1000
-  if (sec < 60) return `${sec.toFixed(1)} 秒`
+  if (sec < 60) return L(`${sec.toFixed(1)} 秒`, `${sec.toFixed(1)}s`)
   const min = Math.floor(sec / 60)
   const rem = Math.floor(sec % 60)
-  return `${min} 分 ${rem} 秒`
+  return L(`${min} 分 ${rem} 秒`, `${min}m ${rem}s`)
 }
 
 function formatKOhm(ohm: number): string {
@@ -125,8 +127,8 @@ const items = computed(() => {
     const rawStatus = idx < stats.length ? stats[idx] : undefined
 
     let level: ChannelCardLevel = 'idle'
-    let badge = '未开始'
-    let label = '未开始检测'
+    let badge = L('未开始', 'Idle')
+    let label = L('未开始检测', 'Not started')
     let deltaText = ''
     let deltaDir: 'down' | 'up' | 'flat' | '' = ''
     let changed = false
@@ -136,16 +138,16 @@ const items = computed(() => {
       label = formatKOhm(ohm)
       if (kOhm < 10) {
         level = 'good'
-        badge = '良好'
+        badge = L('良好', 'Good')
       } else if (kOhm < 30) {
         level = 'ok'
-        badge = '达标'
+        badge = L('达标', 'Pass')
       } else if (kOhm < 50) {
         level = 'warn'
-        badge = '一般'
+        badge = L('一般', 'Fair')
       } else {
         level = 'bad'
-        badge = '偏高'
+        badge = L('偏高', 'High')
       }
       if (prevOhm !== null && Number.isFinite(prevOhm)) {
         const diffK = (ohm - prevOhm) / 1000
@@ -160,12 +162,12 @@ const items = computed(() => {
       }
     } else if (rawStatus === 'pending' || waiting) {
       level = 'pending'
-      badge = '等待中'
-      label = '等待首帧…'
+      badge = L('等待中', 'Waiting')
+      label = L('等待首帧…', 'Waiting…')
     } else if (rawStatus === 'open') {
       level = 'open'
-      badge = '未接触'
-      label = '未检测到 (开路)'
+      badge = L('未接触', 'Open')
+      label = L('未检测到 (开路)', 'Not detected (Open)')
       if (prevOhm !== null && Number.isFinite(prevOhm)) {
         changed = true
       }
@@ -227,10 +229,10 @@ const banner = computed<{
     if (!store.wsConnected) {
       return {
         tone: 'error',
-        pill: '连接断开',
-        headline: '实时通道已断开，阻抗数据暂停刷新',
-        subline: '正在等待 WebSocket 自动重连…',
-        scalpBadge: '连接断开 · 暂停刷新',
+        pill: L('连接断开', 'Disconnected'),
+        headline: L('实时通道已断开，阻抗数据暂停刷新', 'WebSocket disconnected; impedance updates paused'),
+        subline: L('正在等待 WebSocket 自动重连…', 'Waiting for WebSocket auto-reconnect…'),
+        scalpBadge: L('连接断开 · 暂停刷新', 'Disconnected · Paused'),
       }
     }
     if (isStale.value) {
@@ -240,52 +242,91 @@ const banner = computed<{
       if (!imp.value.hasFrame) {
         return {
           tone: 'error',
-          pill: '首帧超时',
-          headline: `已等待 ${formatAgeSec(waitMs)} 仍未收到设备阻抗数据`,
-          subline: `后台已轮询 ${imp.value.pollSeq} 次，请检查设备供电、通信链路或重启阻抗检测`,
-          scalpBadge: `首帧超时（${formatAgeSec(waitMs)}）`,
+          pill: L('首帧超时', 'First Frame Timeout'),
+          headline: L(
+            `已等待 ${formatAgeSec(waitMs)} 仍未收到设备阻抗数据`,
+            `No impedance data received after ${formatAgeSec(waitMs)}`,
+          ),
+          subline: L(
+            `后台已轮询 ${imp.value.pollSeq} 次，请检查设备供电、通信链路或重启阻抗检测`,
+            `Polled ${imp.value.pollSeq} times; check power, link, or restart impedance check`,
+          ),
+          scalpBadge: L(`首帧超时（${formatAgeSec(waitMs)}）`, `Timeout (${formatAgeSec(waitMs)})`),
         }
       }
       return {
         tone: 'error',
-        pill: '刷新超时',
-        headline: `已 ${formatAgeSec(waitMs)} 未收到设备新数据，当前显示为旧值`,
-        subline: `正常刷新约 ${expectedSec} 秒/次；请检查设备连接状态或电池电量`,
-        scalpBadge: `刷新超时（${formatAgeSec(waitMs)}未更新）`,
+        pill: L('刷新超时', 'Refresh Stale'),
+        headline: L(
+          `已 ${formatAgeSec(waitMs)} 未收到设备新数据，当前显示为旧值`,
+          `No fresh update for ${formatAgeSec(waitMs)}; showing previous values`,
+        ),
+        subline: L(
+          `正常刷新约 ${expectedSec} 秒/次；请检查设备连接状态或电池电量`,
+          `Expected refresh ~${expectedSec}s/frame; check device link or battery`,
+        ),
+        scalpBadge: L(`刷新超时（${formatAgeSec(waitMs)}未更新）`, `Stale (${formatAgeSec(waitMs)})`),
       }
     }
     if (!imp.value.hasFrame) {
       return {
         tone: 'waiting',
-        pill: '等待首帧',
-        headline: `正在检测 · 等待设备返回首帧阻抗数据（已等待 ${formatAgeSec(waitingElapsedMs.value)}）`,
-        subline: `硬件计算窗口约需 ${expectedSec} 秒，后台已轮询 ${imp.value.pollSeq} 次`,
-        scalpBadge: `等待首帧 · ${formatAgeSec(waitingElapsedMs.value)}`,
+        pill: L('等待首帧', 'Waiting'),
+        headline: L(
+          `正在检测 · 等待设备返回首帧阻抗数据（已等待 ${formatAgeSec(waitingElapsedMs.value)}）`,
+          `Measuring · Waiting for first impedance frame (${formatAgeSec(waitingElapsedMs.value)})`,
+        ),
+        subline: L(
+          `硬件计算窗口约需 ${expectedSec} 秒，后台已轮询 ${imp.value.pollSeq} 次`,
+          `Hardware window ~${expectedSec}s · Polled ${imp.value.pollSeq} time(s)`,
+        ),
+        scalpBadge: L(`等待首帧 · ${formatAgeSec(waitingElapsedMs.value)}`, `Waiting · ${formatAgeSec(waitingElapsedMs.value)}`),
       }
     }
     if (detected === 0 && total > 0) {
       return {
         tone: 'warn',
-        pill: '未检测到接触',
-        headline: `设备已正常刷新，但未检测到有效电极接触（0 / ${total} 通道有效）`,
-        subline: '全部通道均处于开路状态，请检查电极帽佩戴、导电膏以及参考/接地电极连接',
-        scalpBadge: `已刷新 · 0/${total} 有效接触`,
+        pill: L('未检测到接触', 'No Contact'),
+        headline: L(
+          `设备已正常刷新，但未检测到有效电极接触（0 / ${total} 通道有效）`,
+          `Device refreshing, but 0 / ${total} channels have valid contact`,
+        ),
+        subline: L(
+          '全部通道均处于开路状态，请检查电极帽佩戴、导电膏以及参考/接地电极连接',
+          'All channels open-circuit; check cap fit, gel, and Ref/GND electrodes',
+        ),
+        scalpBadge: L(`已刷新 · 0/${total} 有效接触`, `Live · 0/${total} contact`),
       }
     }
     return {
       tone: 'live',
-      pill: '实时刷新中',
+      pill: L('实时刷新中', 'Live'),
       headline:
         open > 0
-          ? `已检测到 ${detected} / ${total} 通道接触（${open} 通道未接触/开路）`
-          : `全部 ${detected} / ${total} 通道均已检测到有效接触`,
+          ? L(
+              `已检测到 ${detected} / ${total} 通道接触（${open} 通道未接触/开路）`,
+              `Detected ${detected} / ${total} channels (${open} open / lead-off)`,
+            )
+          : L(
+              `全部 ${detected} / ${total} 通道均已检测到有效接触`,
+              `All ${detected} / ${total} channels detected`,
+            ),
       subline:
         summary.value.good === total && total > 0
-          ? '所有通道阻抗均为良好 (<10 kΩ)，可以直接开始信号采集'
+          ? L('所有通道阻抗均为良好 (<10 kΩ)，可以直接开始信号采集', 'All channels Good (<10 kΩ) — ready to acquire')
           : summary.value.qualified === total && total > 0
-            ? `所有通道阻抗均已达标 (<30 kΩ：良好 ${summary.value.good} · 达标 ${summary.value.ok})，可以开始信号采集`
-            : `达标 (<30 kΩ) ${summary.value.qualified}/${total} · 良好 ${summary.value.good} · 微绿 ${summary.value.ok} · 一般 ${summary.value.warn} · 偏高 ${summary.value.bad}${open > 0 ? ` · 开路 ${open}` : ''}`,
-      scalpBadge: `实时 · 已测 ${detected}/${total} · 第 ${imp.value.frameSeq} 次`,
+            ? L(
+                `所有通道阻抗均已达标 (<30 kΩ：良好 ${summary.value.good} · 达标 ${summary.value.ok})，可以开始信号采集`,
+                `All channels passed (<30 kΩ: Good ${summary.value.good} · Pass ${summary.value.ok}) — ready to acquire`,
+              )
+            : L(
+                `达标 (<30 kΩ) ${summary.value.qualified}/${total} · 良好 ${summary.value.good} · 微绿 ${summary.value.ok} · 一般 ${summary.value.warn} · 偏高 ${summary.value.bad}${open > 0 ? ` · 开路 ${open}` : ''}`,
+                `Pass (<30 kΩ) ${summary.value.qualified}/${total} · Good ${summary.value.good} · Pass ${summary.value.ok} · Fair ${summary.value.warn} · High ${summary.value.bad}${open > 0 ? ` · Open ${open}` : ''}`,
+              ),
+      scalpBadge: L(
+        `实时 · 已测 ${detected}/${total} · 第 ${imp.value.frameSeq} 次`,
+        `Live · ${detected}/${total} · #${imp.value.frameSeq}`,
+      ),
     }
   }
 
@@ -293,18 +334,27 @@ const banner = computed<{
     const snapTime = formatClock(imp.value.lastFrameMs)
     return {
       tone: 'idle',
-      pill: '已停止（快照）',
-      headline: `阻抗检测已停止 · 当前保留 ${snapTime} 的最后一次结果`,
-      subline: `该快照中已检测到 ${detected} / ${total} 通道${open > 0 ? `，${open} 通道开路` : ''}（共刷新 ${imp.value.frameSeq} 次）`,
-      scalpBadge: `已停止 · ${snapTime} 快照`,
+      pill: L('已停止（快照）', 'Stopped (Snapshot)'),
+      headline: L(
+        `阻抗检测已停止 · 当前保留 ${snapTime} 的最后一次结果`,
+        `Impedance stopped · Showing snapshot from ${snapTime}`,
+      ),
+      subline: L(
+        `该快照中已检测到 ${detected} / ${total} 通道${open > 0 ? `，${open} 通道开路` : ''}（共刷新 ${imp.value.frameSeq} 次）`,
+        `Snapshot: ${detected} / ${total} detected${open > 0 ? `, ${open} open` : ''} (${imp.value.frameSeq} refreshes)`,
+      ),
+      scalpBadge: L(`已停止 · ${snapTime} 快照`, `Stopped · ${snapTime}`),
     }
   }
 
   return {
     tone: 'idle',
-    pill: '未开始',
-    headline: '尚未启动阻抗检测',
-    subline: '点击右上角「开始阻抗检测」后，系统将持续监测电极接触状态并实时显示刷新进度',
+    pill: L('未开始', 'Idle'),
+    headline: L('尚未启动阻抗检测', 'Impedance check not started'),
+    subline: L(
+      '点击右上角「开始阻抗检测」后，系统将持续监测电极接触状态并实时显示刷新进度',
+      'Click "Start Impedance" to monitor electrode contact and live refresh status',
+    ),
     scalpBadge: '',
   }
 })
@@ -312,13 +362,19 @@ const banner = computed<{
 const refreshAgeLabel = computed(() => {
   if (store.isImpedance) {
     if (!imp.value.hasFrame) {
-      return `尚未收到首帧（等待 ${formatAgeSec(waitingElapsedMs.value)}）`
+      return L(
+        `尚未收到首帧（等待 ${formatAgeSec(waitingElapsedMs.value)}）`,
+        `Waiting first frame (${formatAgeSec(waitingElapsedMs.value)})`,
+      )
     }
     const age = elapsedSinceLastFrameMs.value ?? 0
-    return `${formatAgeSec(age)}前 (${formatClock(imp.value.lastFrameMs)})`
+    return L(
+      `${formatAgeSec(age)}前 (${formatClock(imp.value.lastFrameMs)})`,
+      `${formatAgeSec(age)} ago (${formatClock(imp.value.lastFrameMs)})`,
+    )
   }
   if (imp.value.hasFrame && imp.value.lastFrameMs !== null) {
-    return `${formatClock(imp.value.lastFrameMs)}（已停止）`
+    return L(`${formatClock(imp.value.lastFrameMs)}（已停止）`, `${formatClock(imp.value.lastFrameMs)} (Stopped)`)
   }
   return '--'
 })
@@ -346,16 +402,16 @@ const progressTone = computed<'normal' | 'delay' | 'stale'>(() => {
   <div class="impedance-view">
     <div class="imp-header">
       <div class="legend">
-        <span class="legend-item"><span class="dot good" /> 良好 (&lt;10 kΩ): <strong>{{ summary.good }}</strong></span>
-        <span class="legend-item"><span class="dot ok" /> 达标 (10–30 kΩ): <strong>{{ summary.ok }}</strong></span>
-        <span class="legend-item"><span class="dot warn" /> 一般 (30–50 kΩ): <strong>{{ summary.warn }}</strong></span>
-        <span class="legend-item"><span class="dot bad" /> 偏高 (&ge;50 kΩ): <strong>{{ summary.bad }}</strong></span>
-        <span class="legend-item"><span class="dot open" /> 未接触/开路: <strong>{{ summary.open }}</strong></span>
+        <span class="legend-item"><span class="dot good" /> {{ L('良好 (<10 kΩ)', 'Good (<10 kΩ)') }}: <strong>{{ summary.good }}</strong></span>
+        <span class="legend-item"><span class="dot ok" /> {{ L('达标 (10–30 kΩ)', 'Pass (10–30 kΩ)') }}: <strong>{{ summary.ok }}</strong></span>
+        <span class="legend-item"><span class="dot warn" /> {{ L('一般 (30–50 kΩ)', 'Fair (30–50 kΩ)') }}: <strong>{{ summary.warn }}</strong></span>
+        <span class="legend-item"><span class="dot bad" /> {{ L('偏高 (≥50 kΩ)', 'High (≥50 kΩ)') }}: <strong>{{ summary.bad }}</strong></span>
+        <span class="legend-item"><span class="dot open" /> {{ L('未接触/开路', 'Open') }}: <strong>{{ summary.open }}</strong></span>
         <span v-if="summary.pending > 0" class="legend-item">
-          <span class="dot pending" /> 等待首帧: <strong>{{ summary.pending }}</strong>
+          <span class="dot pending" /> {{ L('等待首帧', 'Waiting') }}: <strong>{{ summary.pending }}</strong>
         </span>
         <span v-if="summary.idle > 0 && !store.isImpedance && !imp.hasFrame" class="legend-item">
-          <span class="dot idle" /> 未开始: <strong>{{ summary.idle }}</strong>
+          <span class="dot idle" /> {{ L('未开始', 'Idle') }}: <strong>{{ summary.idle }}</strong>
         </span>
       </div>
       <div class="imp-actions">
@@ -365,14 +421,14 @@ const progressTone = computed<'normal' | 'delay' | 'stale'>(() => {
             :class="{ 'btn-primary': viewMode === 'scalp' }"
             @click="setViewMode('scalp')"
           >
-            标准头皮分布图
+            {{ L('标准头皮分布图', 'Scalp Map') }}
           </button>
           <button
             class="btn btn-sm"
             :class="{ 'btn-primary': viewMode === 'grid' }"
             @click="setViewMode('grid')"
           >
-            卡片列表
+            {{ L('卡片列表', 'Card Grid') }}
           </button>
         </div>
 
@@ -382,7 +438,7 @@ const progressTone = computed<'normal' | 'delay' | 'stale'>(() => {
           :disabled="!store.isConnected || !store.status.capabilities?.supports_impedance || store.busy"
           @click="store.startImpedance()"
         >
-          开始阻抗检测
+          {{ L('开始阻抗检测', 'Start Impedance') }}
         </button>
         <button
           v-else
@@ -390,16 +446,16 @@ const progressTone = computed<'normal' | 'delay' | 'stale'>(() => {
           :disabled="store.busy"
           @click="store.stopImpedance()"
         >
-          停止阻抗检测
+          {{ L('停止阻抗检测', 'Stop Impedance') }}
         </button>
       </div>
     </div>
 
     <div v-if="!store.isConnected" class="empty-tip">
-      请先连接支持阻抗检测的设备（如 iRecorder、iSensysS、iSensysC 或 Mock）。
+      {{ L('请先连接支持阻抗检测的设备（如 iRecorder、iSensysS、iSensysC 或 Mock）。', 'Please connect a device that supports impedance check (e.g. iRecorder, iSensysS, iSensysC, or Mock).') }}
     </div>
     <div v-else-if="!store.status.capabilities?.supports_impedance" class="empty-tip">
-      当前设备 ({{ store.status.device_key }}) 不支持硬件阻抗检测。
+      {{ L(`当前设备 (${store.status.device_key}) 不支持硬件阻抗检测。`, `Current device (${store.status.device_key}) does not support hardware impedance check.`) }}
     </div>
     <template v-else>
       <!-- Live Detection & Refresh Telemetry Banner -->
@@ -425,23 +481,23 @@ const progressTone = computed<'normal' | 'delay' | 'stale'>(() => {
 
           <div class="telemetry-strip mono">
             <div class="tel-cell">
-              <span class="tel-label">上次刷新</span>
+              <span class="tel-label">{{ L('上次刷新', 'Last Refresh') }}</span>
               <span class="tel-value" :class="{ stale: isStale }">{{ refreshAgeLabel }}</span>
             </div>
             <div class="tel-cell">
-              <span class="tel-label">真实刷新次数</span>
+              <span class="tel-label">{{ L('真实刷新次数', 'Refreshes') }}</span>
               <span class="tel-value" :class="{ 'flash-pop': isFlashing }">
-                {{ imp.frameSeq > 0 ? `第 ${imp.frameSeq} 次` : '0 次' }}
+                {{ imp.frameSeq > 0 ? L(`第 ${imp.frameSeq} 次`, `#${imp.frameSeq}`) : L('0 次', '0') }}
               </span>
             </div>
             <div class="tel-cell">
-              <span class="tel-label">刷新周期</span>
-              <span class="tel-value">约 {{ (imp.expectedRefreshMs / 1000).toFixed(1) }} 秒/次</span>
+              <span class="tel-label">{{ L('刷新周期', 'Interval') }}</span>
+              <span class="tel-value">{{ L(`约 ${(imp.expectedRefreshMs / 1000).toFixed(1)} 秒/次`, `~${(imp.expectedRefreshMs / 1000).toFixed(1)}s/frame`) }}</span>
             </div>
           </div>
         </div>
 
-        <div v-if="store.isImpedance" class="refresh-bar-track" title="距离下一次硬件阻抗刷新的预期进度">
+        <div v-if="store.isImpedance" class="refresh-bar-track" :title="L('距离下一次硬件阻抗刷新的预期进度', 'Expected progress to next hardware impedance refresh')">
           <div
             class="refresh-bar-fill"
             :class="progressTone"
@@ -468,7 +524,7 @@ const progressTone = computed<'normal' | 'delay' | 'stale'>(() => {
           />
         </div>
         <div v-if="auxItems.length > 0" class="aux-card card">
-          <div class="field-label" style="margin-bottom: 8px">非头皮 / 辅助通道</div>
+          <div class="field-label" style="margin-bottom: 8px">{{ L('非头皮 / 辅助通道', 'Non-Scalp / Aux Channels') }}</div>
           <div class="aux-list">
             <div
               v-for="item in auxItems"
@@ -477,7 +533,7 @@ const progressTone = computed<'normal' | 'delay' | 'stale'>(() => {
               :class="[item.level, { 'just-updated': isFlashing && item.changed, dimmed: isStale || (!store.isImpedance && imp.hasFrame) }]"
             >
               <div class="imp-card-top">
-                <span class="imp-name mono">#{{ item.hwIndex + 1 }} {{ item.name }}</span>
+                <span class="imp-name mono">#{{ item.hwIndex }} {{ item.name }}</span>
                 <span class="imp-tag" :class="item.level">{{ item.badge }}</span>
               </div>
               <div class="imp-card-bottom mono">
@@ -499,7 +555,7 @@ const progressTone = computed<'normal' | 'delay' | 'stale'>(() => {
           :class="[item.level, { 'just-updated': isFlashing && item.changed, dimmed: isStale || (!store.isImpedance && imp.hasFrame) }]"
         >
           <div class="imp-card-top">
-            <span class="imp-name mono">#{{ item.hwIndex + 1 }} {{ item.name }}</span>
+            <span class="imp-name mono">#{{ item.hwIndex }} {{ item.name }}</span>
             <span class="imp-tag" :class="item.level">{{ item.badge }}</span>
           </div>
           <div class="imp-card-bottom mono">
@@ -989,5 +1045,35 @@ const progressTone = computed<'normal' | 'delay' | 'stale'>(() => {
   justify-content: center;
   color: var(--text-muted);
   font-size: 14px;
+  text-align: center;
+  padding: 16px;
+}
+
+@media (max-width: 860px) {
+  .impedance-view {
+    padding: 10px;
+  }
+
+  .telemetry-strip {
+    width: 100%;
+    padding-left: 0;
+    padding-top: 8px;
+    border-left: none;
+    border-top: 1px solid var(--border);
+    justify-content: space-between;
+  }
+
+  .scalp-stage {
+    flex-direction: column;
+  }
+
+  .aux-card {
+    width: 100%;
+    max-height: 240px;
+  }
+
+  .imp-grid {
+    grid-template-columns: repeat(auto-fill, minmax(145px, 1fr));
+  }
 }
 </style>

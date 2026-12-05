@@ -1,13 +1,21 @@
 <script setup lang="ts">
 import { onMounted, onUnmounted } from 'vue'
 import type { SessionConfig } from '../api/client'
+import { useI18n } from '../i18n'
 import RuleGuidePanel from './RuleGuidePanel.vue'
 
-const props = defineProps<{
-  config: SessionConfig
-  ruleImageUrl: string
-  busy: boolean
-}>()
+const { L } = useI18n()
+
+const props = withDefaults(
+  defineProps<{
+    config: SessionConfig
+    busy: boolean
+    hasSession?: boolean
+  }>(),
+  {
+    hasSession: true,
+  },
+)
 
 const emit = defineEmits<{
   (e: 'begin'): void
@@ -18,7 +26,10 @@ function onKeyDown(evt: KeyboardEvent): void {
   if (evt.repeat) return
   if (evt.key === ' ' || evt.key === 'Enter') {
     evt.preventDefault()
-    if (!props.busy) emit('begin')
+    if (!props.busy) {
+      if (props.hasSession) emit('begin')
+      else emit('abort')
+    }
   } else if (evt.key === 'Escape') {
     evt.preventDefault()
     if (!props.busy) emit('abort')
@@ -39,35 +50,56 @@ onUnmounted(() => {
     <div class="inst-card card">
       <div class="inst-header">
         <div>
-          <h2>实验前答题指引</h2>
-          <p class="inst-sub">按下方 3 步快速看懂规则并仿真热身；已熟悉规则可直接开始正式实验</p>
+          <h2>{{ L('实验前 1:1 仿真试做', 'Pre-Experiment 1:1 Practice') }}</h2>
+          <p class="inst-sub">
+            {{
+              L(
+                '直接按正式实验 1:1 界面试答 6 格熟悉规则（支持键盘 J / K / L 或点击按钮）；已熟悉可直接开始正式实验',
+                'Try 6 simulated cells in a 1:1 layout of the real task (press J / K / L or tap buttons), or begin the formal test directly.',
+              )
+            }}
+          </p>
         </div>
         <div class="meta-chips">
-          <span class="chip">矩阵 {{ config.rows }}×{{ config.columns }}</span>
-          <span class="chip">图元 {{ config.symbol_type }}</span>
-          <span class="chip">难度 {{ config.difficulty }}</span>
-          <span class="chip">时长 {{ config.duration_seconds }}s</span>
-          <span class="chip">输入 {{ config.input_mode }}</span>
-          <span class="chip">
-            打标:
-            {{
-              config.trigger.mode === 'off'
-                ? '关闭'
-                : `${config.trigger.mode} / ${config.trigger.strategy}`
-            }}
+          <span class="chip">{{ L(`矩阵 ${config.rows}×${config.columns}`, `Grid ${config.rows}×${config.columns}`) }}</span>
+          <span class="chip">{{ L(`图元 ${config.symbol_type}`, `Symbols ${config.symbol_type}`) }}</span>
+          <span class="chip">{{ L(`难度 ${config.difficulty}`, `Difficulty ${config.difficulty}`) }}</span>
+          <span class="chip">{{ L(`时长 ${config.duration_seconds}s`, `Duration ${config.duration_seconds}s`) }}</span>
+          <span class="chip">{{ L(`输入 ${config.input_mode}`, `Input ${config.input_mode}`) }}</span>
+          <span v-if="config.trigger.mode !== 'off'" class="chip">
+            {{ L('打标:', 'Trigger:') }} {{ `${config.trigger.mode} / ${config.trigger.strategy}` }}
           </span>
         </div>
       </div>
 
-      <RuleGuidePanel :config="config" :rule-image-url="ruleImageUrl" />
+      <RuleGuidePanel :config="config" />
 
       <div class="inst-footer">
-        <button class="btn" type="button" :disabled="busy" @click="emit('abort')">
-          返回 / 中止 (Esc)
-        </button>
-        <button class="btn btn-primary begin-btn" type="button" :disabled="busy" @click="emit('begin')">
-          {{ busy ? '准备中…' : '开始正式实验 (Space / Enter)' }}
-        </button>
+        <template v-if="hasSession">
+          <button class="btn" type="button" :disabled="busy" @click="emit('abort')">
+            {{ L('返回 / 中止 (Esc)', 'Back / Abort (Esc)') }}
+          </button>
+          <button class="btn btn-primary begin-btn" type="button" :disabled="busy" @click="emit('begin')">
+            {{
+              busy
+                ? L('准备中…', 'Preparing...')
+                : L('开始正式实验 (Space / Enter)', 'Start Experiment (Space / Enter)')
+            }}
+          </button>
+        </template>
+        <template v-else>
+          <span class="preview-note">
+            {{
+              L(
+                '当前为独立试做预览，填写被试信息后即可进入正式实验。',
+                'Standalone practice preview — register participant info to begin a formal session.',
+              )
+            }}
+          </span>
+          <button class="btn btn-primary begin-btn" type="button" @click="emit('abort')">
+            {{ L('前往登记信息 (/start)', 'Go to Registration (/start)') }}
+          </button>
+        </template>
       </div>
     </div>
   </div>
@@ -132,6 +164,7 @@ onUnmounted(() => {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  gap: 12px;
   margin-top: 18px;
   padding-top: 16px;
   border-top: 1px solid var(--border);
@@ -141,5 +174,33 @@ onUnmounted(() => {
   padding: 11px 24px;
   font-size: 15px;
   font-weight: 600;
+}
+
+.preview-note {
+  font-size: 13px;
+  color: var(--text-sub);
+}
+
+@media (max-width: 768px) {
+  .inst-wrap {
+    padding: 10px 10px 20px;
+  }
+
+  .inst-card {
+    padding: 14px;
+  }
+
+  .inst-header h2 {
+    font-size: 18px;
+  }
+
+  .inst-footer {
+    flex-direction: column-reverse;
+    align-items: stretch;
+  }
+
+  .begin-btn {
+    min-height: 46px;
+  }
 }
 </style>

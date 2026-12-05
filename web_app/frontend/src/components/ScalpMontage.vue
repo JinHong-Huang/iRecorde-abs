@@ -3,15 +3,18 @@ import { computed, ref } from 'vue'
 import type { ChannelSlot, ImpedanceChannelStatus } from '../api/client'
 import {
   LOBE_LABELS,
+  LOBE_LABELS_EN,
   findElectrodeCoord,
   getElectrodesBySystem,
   normalizeElectrodeName,
   type ElectrodeCoord,
   type MontageSystem,
 } from '../data/montage1020'
+import { useI18n } from '../i18n'
 import { useSessionStore } from '../stores/session'
 
 const store = useSessionStore()
+const { L, isEn } = useI18n()
 
 const props = withDefaults(
   defineProps<{
@@ -123,7 +126,7 @@ const impedanceNodes = computed(() => {
       kohmText = '...'
     } else if (rawStatus === 'open') {
       level = 'open'
-      kohmText = '开路'
+      kohmText = L('开路', 'OPEN')
     } else {
       level = 'idle'
       kohmText = '--'
@@ -283,17 +286,17 @@ function impHoverDescription(ohm: number | null, level?: ScalpImpLevel): string 
     const formatted = k >= 1000 ? `${(k / 1000).toFixed(2)} MΩ` : `${k.toFixed(1)} kΩ`
     const grade =
       level === 'good'
-        ? '良好 (<10 kΩ)'
+        ? L('良好 (<10 kΩ)', 'Good (<10 kΩ)')
         : level === 'ok'
-          ? '达标 (10–30 kΩ)'
+          ? L('达标 (10–30 kΩ)', 'Pass (10–30 kΩ)')
           : level === 'warn'
-            ? '一般 (30–50 kΩ)'
-            : '偏高 (≥50 kΩ)'
-    return `${formatted}（已检测 · ${grade}）`
+            ? L('一般 (30–50 kΩ)', 'Fair (30–50 kΩ)')
+            : L('偏高 (≥50 kΩ)', 'High (≥50 kΩ)')
+    return L(`${formatted}（已检测 · ${grade}）`, `${formatted} (Detected · ${grade})`)
   }
-  if (level === 'open') return '未检测到接触（电极开路/脱落）'
-  if (level === 'pending') return '等待设备返回首帧阻抗数据…'
-  return '未开始检测'
+  if (level === 'open') return L('未检测到接触（电极开路/脱落）', 'No contact detected (Open / Lead-off)')
+  if (level === 'pending') return L('等待设备返回首帧阻抗数据…', 'Waiting for first impedance frame…')
+  return L('未开始检测', 'Not started')
 }
 </script>
 
@@ -372,10 +375,10 @@ function impHoverDescription(ohm: number | null, level?: ScalpImpLevel): string 
 
       <!-- Anatomical Orientation Labels -->
       <g :fill="palette.orientText" font-size="8" font-family="ui-monospace, monospace" text-anchor="middle">
-        <text x="0" y="-124">NASION (前)</text>
-        <text x="0" y="134">INION (后)</text>
-        <text x="-129" y="3">L (左)</text>
-        <text x="129" y="3">R (右)</text>
+        <text x="0" y="-124">{{ L('NASION (前)', 'NASION (Front)') }}</text>
+        <text x="0" y="134">{{ L('INION (后)', 'INION (Back)') }}</text>
+        <text x="-129" y="3">{{ L('L (左)', 'L (Left)') }}</text>
+        <text x="129" y="3">{{ L('R (右)', 'R (Right)') }}</text>
       </g>
 
       <!-- LAYOUT MODE NODES -->
@@ -442,7 +445,7 @@ function impHoverDescription(ohm: number | null, level?: ScalpImpLevel): string 
               font-weight="700"
               fill="#0f172a"
             >
-              {{ (assignedMap.get(node.name)?.hw_index ?? 0) + 1 }}
+              {{ assignedMap.get(node.name)?.hw_index ?? 0 }}
             </text>
           </g>
         </g>
@@ -527,22 +530,22 @@ function impHoverDescription(ohm: number | null, level?: ScalpImpLevel): string 
 
     <div class="hover-bar mono">
       <template v-if="hovered">
-        <span>位点: <strong>{{ hovered.name }}</strong></span>
-        <span>脑区: {{ LOBE_LABELS[hovered.coord.lobe] }}</span>
-        <span>半球: {{ hovered.coord.hemi === 'L' ? '左脑' : hovered.coord.hemi === 'R' ? '右脑' : '中线' }}</span>
+        <span>{{ L('位点', 'Site') }}: <strong>{{ hovered.name }}</strong></span>
+        <span>{{ L('脑区', 'Lobe') }}: {{ isEn ? LOBE_LABELS_EN[hovered.coord.lobe] : LOBE_LABELS[hovered.coord.lobe] }}</span>
+        <span>{{ L('半球', 'Hemi') }}: {{ hovered.coord.hemi === 'L' ? L('左脑', 'Left') : hovered.coord.hemi === 'R' ? L('右脑', 'Right') : L('中线', 'Midline') }}</span>
         <span v-if="hovered.slot">
-          硬件通道: <strong>CH{{ hovered.slot.hw_index + 1 }}</strong>
+          {{ L('硬件通道', 'HW Ch') }}: <strong>CH{{ hovered.slot.hw_index }}</strong>
         </span>
         <span v-if="mode === 'impedance'">
-          阻抗: {{ impHoverDescription(hovered.impOhm, hovered.impLevel) }}
+          {{ L('阻抗', 'Impedance') }}: {{ impHoverDescription(hovered.impOhm, hovered.impLevel) }}
         </span>
       </template>
       <template v-else>
         <span v-if="mode === 'layout'">
-          提示：点击电极分配/取消槽位；按住空白处拖拽可框选批量分配。
+          {{ L('提示：点击电极分配/取消槽位；按住空白处拖拽可框选批量分配。', 'Tip: Tap electrodes to assign/remove; drag on empty space to box-select.') }}
         </span>
         <span v-else>
-          标准 10-20 / 10-10 头皮俯视图（鼻尖朝上，左脑在左）。
+          {{ L('标准 10-20 / 10-10 头皮俯视图（鼻尖朝上，左脑在左）。', 'Standard 10-20 / 10-10 top-down scalp map (nose up, left on left).') }}
         </span>
       </template>
     </div>
@@ -658,6 +661,17 @@ function impHoverDescription(ohm: number | null, level?: ScalpImpLevel): string 
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 12px;
+  gap: 8px 12px;
+}
+
+@media (max-width: 768px) {
+  .scalp-svg {
+    max-height: 380px;
+  }
+
+  .scalp-badge {
+    font-size: 10px;
+    padding: 3px 8px;
+  }
 }
 </style>

@@ -9,6 +9,7 @@ from typing import Any
 
 DEFAULT_SETTINGS: dict[str, Any] = {
     "theme": "dark",
+    "locale": "zh",
     "waveform": {
         "window_sec": 5,
         "scale_uv": 100,

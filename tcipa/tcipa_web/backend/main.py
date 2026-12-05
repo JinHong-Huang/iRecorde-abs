@@ -148,14 +148,18 @@ def get_config() -> dict[str, Any]:
 @app.put("/api/config")
 def put_config(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
     try:
-        return {"config": manager.update_config(payload)}
+        updated = manager.update_config(payload)
+        manager._broadcast(manager.monitor_snapshot())
+        return {"config": updated}
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.post("/api/config/reset")
 def reset_config() -> dict[str, Any]:
-    return {"config": manager.reset_config()}
+    updated = manager.reset_config()
+    manager._broadcast(manager.monitor_snapshot())
+    return {"config": updated}
 
 
 @app.get("/api/trigger/ports")
@@ -202,6 +206,14 @@ def trigger_test(req: TriggerTestRequest) -> dict[str, Any]:
 @app.get("/api/session/state")
 def session_state() -> dict[str, Any]:
     return manager.monitor_snapshot()
+
+
+@app.get("/api/session/{session_id}")
+def session_detail(session_id: str) -> dict[str, Any]:
+    try:
+        return manager.get_session_detail(session_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
 @app.post("/api/session/start")

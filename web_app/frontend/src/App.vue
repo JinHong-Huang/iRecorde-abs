@@ -1,28 +1,42 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import DevicePanel from './components/DevicePanel.vue'
 import ElectrodeLayoutView from './components/ElectrodeLayoutView.vue'
 import ImpedanceView from './components/ImpedanceView.vue'
 import RecordToolbar from './components/RecordToolbar.vue'
 import TriggerPanel from './components/TriggerPanel.vue'
 import WaveformCanvas from './components/WaveformCanvas.vue'
+import { useI18n } from './i18n'
 import { useSessionStore } from './stores/session'
 
 const store = useSessionStore()
+const { L, isEn } = useI18n()
 
+const isMobile = ref(typeof window !== 'undefined' ? window.innerWidth <= 900 : false)
 const sideTab = ref<'device' | 'trigger'>('device')
-const mainTab = ref<'wave' | 'layout' | 'impedance'>('wave')
+const mainTab = ref<'device' | 'wave' | 'layout' | 'impedance'>(
+  isMobile.value ? 'device' : 'wave',
+)
+
+function updateViewport(): void {
+  const mobile = window.innerWidth <= 900
+  const changed = mobile !== isMobile.value
+  isMobile.value = mobile
+  if (changed && !mobile && mainTab.value === 'device') {
+    mainTab.value = 'wave'
+  }
+}
 
 const stateText = computed(() => {
   switch (store.status.state) {
     case 'SIGNAL':
-      return '采集中'
+      return L('采集中', 'Acquiring')
     case 'IMPEDANCE':
-      return '阻抗检测中'
+      return L('阻抗检测中', 'Impedance')
     case 'IDLE':
-      return '已连接 (空闲)'
+      return L('已连接 (空闲)', 'Connected (Idle)')
     default:
-      return '未连接'
+      return L('未连接', 'Disconnected')
   }
 })
 
@@ -40,7 +54,12 @@ const stateClass = computed(() => {
 })
 
 onMounted(() => {
+  window.addEventListener('resize', updateViewport)
   store.init()
+})
+
+onUnmounted(() => {
+  window.removeEventListener('resize', updateViewport)
 })
 
 watch(
@@ -65,21 +84,21 @@ watch(
       </div>
 
       <div class="metrics">
-        <span v-if="store.isConnected" class="metric mono">
+        <span v-if="store.isConnected" class="metric mono metric-dev">
           {{ store.status.name }} · {{ store.status.channels.length }}ch ·
           {{ store.status.fs }}Hz
           <template v-if="store.isSignal && store.status.actual_fs > 0">
-            (实测 {{ store.status.actual_fs }}Hz)
+            ({{ L('实测', 'Act') }} {{ store.status.actual_fs }}Hz)
           </template>
         </span>
         <span v-if="store.status.battery !== null" class="metric mono">
-          电量 {{ store.status.battery }}%
+          {{ L('电量', 'Bat') }} {{ store.status.battery }}%
         </span>
-        <span v-if="store.isSignal" class="metric mono">
-          丢包 {{ store.status.packet_drop }}
+        <span v-if="store.isSignal" class="metric mono metric-drop">
+          {{ L('丢包', 'Drop') }} {{ store.status.packet_drop }}
         </span>
         <span class="metric mono" :class="store.wsConnected ? 'ws-ok' : 'ws-err'">
-          WS {{ store.wsConnected ? '已连接' : '断开' }}
+          WS {{ store.wsConnected ? L('已连接', 'OK') : L('断开', 'Off') }}
         </span>
         <span
           v-if="store.health?.lan_urls?.length"
@@ -90,23 +109,36 @@ watch(
         </span>
         <button
           class="btn btn-sm"
-          title="切换白天/夜间主题"
+          :title="L('切换中英文界面', 'Switch Chinese / English')"
+          @click="store.toggleLocale()"
+        >
+          {{ isEn ? '中文' : 'EN' }}
+        </button>
+        <button
+          class="btn btn-sm"
+          :title="L('切换白天/夜间主题', 'Toggle Light / Dark Theme')"
           @click="store.toggleTheme()"
         >
-          {{ store.theme === 'dark' ? '☀ 白天模式' : '☾ 夜间模式' }}
+          <span class="btn-label-full">{{ store.theme === 'dark' ? L('☀ 白天模式', '☀ Light') : L('☾ 夜间模式', '☾ Dark') }}</span>
+          <span class="btn-label-short">{{ store.theme === 'dark' ? '☀' : '☾' }}</span>
         </button>
         <button
           class="btn btn-danger btn-sm"
           :disabled="store.serverExited"
           @click="store.shutdownServer()"
         >
-          {{ store.serverExited ? '服务已停止' : '退出软件' }}
+          {{ store.serverExited ? L('服务已停止', 'Stopped') : L('退出软件', 'Quit') }}
         </button>
       </div>
     </header>
 
     <div v-if="store.serverExited" class="shutdown-banner">
-      后端服务已安全停止并释放设备连接，您现在可以关闭此浏览器标签页。
+      {{
+        L(
+          '后端服务已安全停止并释放设备连接，您现在可以关闭此浏览器标签页。',
+          'Backend server has safely stopped and released hardware devices. You may close this browser tab.',
+        )
+      }}
     </div>
 
     <div class="workspace">
@@ -117,14 +149,14 @@ watch(
             :class="{ active: sideTab === 'device' }"
             @click="sideTab = 'device'"
           >
-            采集设备
+            {{ L('采集设备', 'Device') }}
           </button>
           <button
             class="tab-btn"
             :class="{ active: sideTab === 'trigger' }"
             @click="sideTab = 'trigger'"
           >
-            Trigger / 光刺激
+            {{ L('Trigger / 光刺激', 'Trigger / Stim') }}
           </button>
         </div>
 
@@ -134,7 +166,7 @@ watch(
         </div>
 
         <div class="log-box">
-          <div class="field-label" style="margin-bottom: 6px">运行日志</div>
+          <div class="field-label" style="margin-bottom: 6px">{{ L('运行日志', 'Activity Log') }}</div>
           <div class="log-list">
             <div
               v-for="entry in store.logs"
@@ -145,7 +177,7 @@ watch(
               <span class="mono log-time">[{{ entry.time }}]</span>
               <span>{{ entry.text }}</span>
             </div>
-            <div v-if="store.logs.length === 0" class="log-empty">暂无日志</div>
+            <div v-if="store.logs.length === 0" class="log-empty">{{ L('暂无日志', 'No logs yet') }}</div>
           </div>
         </div>
       </aside>
@@ -153,29 +185,76 @@ watch(
       <main class="main-area">
         <div class="main-tabs">
           <button
+            v-if="isMobile"
+            class="main-tab"
+            :class="{ active: mainTab === 'device' }"
+            @click="mainTab = 'device'"
+          >
+            {{ L('设备控制', 'Device') }}
+          </button>
+          <button
             class="main-tab"
             :class="{ active: mainTab === 'wave' }"
             @click="mainTab = 'wave'"
           >
-            实时波形监视器
+            {{ isMobile ? L('实时波形', 'Wave') : L('实时波形监视器', 'Waveform Monitor') }}
           </button>
           <button
             class="main-tab"
             :class="{ active: mainTab === 'layout' }"
             @click="mainTab = 'layout'"
           >
-            电极布置 ({{ store.isConnected ? `${store.status.channels.length}/${store.status.max_channels}` : '方案库' }})
+            {{ isMobile ? L('电极布置', 'Montage') : L('电极布置', 'Electrode Layout') }}
+            ({{ store.isConnected ? `${store.status.channels.length}/${store.status.max_channels}` : L('方案库', 'Presets') }})
           </button>
           <button
             class="main-tab"
             :class="{ active: mainTab === 'impedance' }"
             @click="mainTab = 'impedance'"
           >
-            电极阻抗检测
+            {{ isMobile ? L('阻抗检测', 'Impedance') : L('电极阻抗检测', 'Impedance Check') }}
           </button>
         </div>
 
         <div class="main-content">
+          <div v-if="isMobile && mainTab === 'device'" class="mobile-control-pane">
+            <div class="tab-switch">
+              <button
+                class="tab-btn"
+                :class="{ active: sideTab === 'device' }"
+                @click="sideTab = 'device'"
+              >
+                {{ L('采集设备', 'Device') }}
+              </button>
+              <button
+                class="tab-btn"
+                :class="{ active: sideTab === 'trigger' }"
+                @click="sideTab = 'trigger'"
+              >
+                {{ L('Trigger / 光刺激', 'Trigger / Stim') }}
+              </button>
+            </div>
+            <div class="mobile-panel-body">
+              <DevicePanel v-show="sideTab === 'device'" @navigate="(tab) => (mainTab = tab)" />
+              <TriggerPanel v-show="sideTab === 'trigger'" />
+            </div>
+            <div class="mobile-log-box">
+              <div class="field-label" style="margin-bottom: 6px">{{ L('运行日志', 'Activity Log') }}</div>
+              <div class="log-list">
+                <div
+                  v-for="entry in store.logs"
+                  :key="entry.id"
+                  class="log-item"
+                  :class="entry.level"
+                >
+                  <span class="mono log-time">[{{ entry.time }}]</span>
+                  <span>{{ entry.text }}</span>
+                </div>
+                <div v-if="store.logs.length === 0" class="log-empty">{{ L('暂无日志', 'No logs yet') }}</div>
+              </div>
+            </div>
+          </div>
+
           <WaveformCanvas v-show="mainTab === 'wave'" />
           <ElectrodeLayoutView v-show="mainTab === 'layout'" />
           <ImpedanceView v-show="mainTab === 'impedance'" />
@@ -193,17 +272,22 @@ watch(
   flex-direction: column;
   width: 100%;
   height: 100%;
+  padding-top: env(safe-area-inset-top, 0px);
+  padding-right: env(safe-area-inset-right, 0px);
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+  padding-left: env(safe-area-inset-left, 0px);
 }
 
 .topbar {
-  height: 48px;
-  padding: 0 14px;
+  min-height: 48px;
+  padding: 6px 14px;
   background: var(--bg-panel);
   border-bottom: 1px solid var(--border);
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 8px 12px;
   flex-shrink: 0;
 }
 
@@ -211,6 +295,7 @@ watch(
   display: flex;
   align-items: center;
   gap: 8px;
+  flex-shrink: 0;
 }
 
 .brand-title {
@@ -230,6 +315,7 @@ watch(
   border-radius: 999px;
   font-size: 11px;
   font-weight: 600;
+  white-space: nowrap;
 }
 .pill-off {
   background: var(--pill-off-bg);
@@ -250,9 +336,9 @@ watch(
 
 .metrics {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 10px;
-  overflow: hidden;
+  gap: 8px;
 }
 
 .metric {
@@ -266,6 +352,10 @@ watch(
 }
 .ws-err {
   color: var(--err-text);
+}
+
+.btn-label-short {
+  display: none;
 }
 
 .shutdown-banner {
@@ -374,6 +464,13 @@ watch(
   border-bottom: 1px solid var(--border);
   padding: 0 12px;
   gap: 16px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  flex-shrink: 0;
+}
+
+.main-tabs::-webkit-scrollbar {
+  display: none;
 }
 
 .main-tab {
@@ -384,6 +481,8 @@ watch(
   color: var(--text-secondary);
   cursor: pointer;
   font-weight: 500;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .main-tab.active {
@@ -394,5 +493,82 @@ watch(
 .main-content {
   flex: 1;
   min-height: 0;
+  position: relative;
+}
+
+.mobile-control-pane {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto;
+  background: var(--bg-root);
+}
+
+.mobile-panel-body {
+  padding: 12px;
+  background: var(--bg-panel);
+}
+
+.mobile-log-box {
+  margin: 10px 12px 14px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg-panel);
+  min-height: 130px;
+  max-height: 220px;
+  display: flex;
+  flex-direction: column;
+}
+
+@media (max-width: 900px) {
+  .sidebar {
+    display: none;
+  }
+
+  .topbar {
+    padding: 6px 10px;
+    gap: 6px;
+  }
+
+  .brand-sub,
+  .lan-tip,
+  .metric-drop {
+    display: none;
+  }
+
+  .metrics {
+    gap: 6px;
+  }
+
+  .metric-dev {
+    max-width: 180px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .btn-label-full {
+    display: none;
+  }
+
+  .btn-label-short {
+    display: inline;
+  }
+
+  .main-tabs {
+    padding: 0 8px;
+    gap: 12px;
+  }
+
+  .main-tab {
+    padding: 10px 4px;
+    font-size: 13px;
+  }
+}
+
+@media (max-width: 520px) {
+  .metric-dev {
+    display: none;
+  }
 }
 </style>
