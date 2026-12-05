@@ -7,7 +7,7 @@ import socket
 import sys
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from fastapi import Body, FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
@@ -155,6 +155,13 @@ def _get_lan_urls(port: Optional[int]) -> list[str]:
     return [f"http://{ip}{suffix}" for ip in ips]
 
 
+def _model_dump(model: BaseModel) -> Dict[str, Any]:
+    """Return dict from a Pydantic v1 or v2 BaseModel (supports Rust-free v1 on LoongArch)."""
+    if hasattr(model, "model_dump"):
+        return model.model_dump()  # type: ignore[no-any-return]
+    return model.dict()  # type: ignore[no-any-return]
+
+
 class ScanRequest(BaseModel):
     device_key: str
     subtype: Optional[str] = None
@@ -185,7 +192,7 @@ class FilterRequest(BaseModel):
     order: int = 4
     highpass_hz: Optional[float] = None
     lowpass_hz: Optional[float] = None
-    channel_overrides: dict[str, ChannelFilterOverrideModel] = Field(
+    channel_overrides: Dict[str, ChannelFilterOverrideModel] = Field(
         default_factory=dict
     )
 
@@ -204,7 +211,7 @@ class LslToggleRequest(BaseModel):
 
 class ExtraActionRequest(BaseModel):
     action: str
-    params: dict[str, Any] = Field(default_factory=dict)
+    params: Dict[str, Any] = Field(default_factory=dict)
 
 
 class TriggerConnectRequest(BaseModel):
@@ -218,7 +225,7 @@ class TriggerMarkerRequest(BaseModel):
 
 class LightModeRequest(BaseModel):
     mode: str  # vep | erp
-    freqs: list[float] = Field(default_factory=lambda: [10.0, 12.0, 15.0, 0.0, 0.0, 0.0])
+    freqs: List[float] = Field(default_factory=lambda: [10.0, 12.0, 15.0, 0.0, 0.0, 0.0])
     erp_freq: float = 10.0
 
 
@@ -234,11 +241,11 @@ class SaveMontageRequest(BaseModel):
     description: str = Field("", max_length=200)
     max_channels: int = Field(..., ge=1, le=256)
     montage_system: str = "10-10"
-    channels: list[ChannelSlotModel]
+    channels: List[ChannelSlotModel]
 
 
 class ApplyChannelsRequest(BaseModel):
-    channels: list[ChannelSlotModel]
+    channels: List[ChannelSlotModel]
     preset_id: Optional[str] = None
 
 
@@ -430,7 +437,7 @@ def session_impedance_stop() -> dict[str, Any]:
 @app.post("/api/session/filter")
 def session_filter(req: FilterRequest) -> dict[str, Any]:
     try:
-        cfg = FilterConfig.from_dict(req.model_dump())
+        cfg = FilterConfig.from_dict(_model_dump(req))
         return session.update_filter(cfg)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -445,7 +452,7 @@ def get_settings() -> dict[str, Any]:
 
 
 @app.put("/api/settings")
-def update_settings(patch: dict[str, Any] = Body(...)) -> dict[str, Any]:
+def update_settings(patch: Dict[str, Any] = Body(...)) -> dict[str, Any]:
     try:
         return {"settings": settings_store.update(patch)}
     except Exception as exc:
@@ -474,7 +481,7 @@ def save_montage(req: SaveMontageRequest) -> dict[str, Any]:
     try:
         preset = montage_store.save_preset(
             name=req.name,
-            channels=[slot.model_dump() for slot in req.channels],
+            channels=[_model_dump(slot) for slot in req.channels],
             max_channels=req.max_channels,
             montage_system=req.montage_system,
             description=req.description,
@@ -500,7 +507,7 @@ def delete_montage(preset_id: str) -> dict[str, Any]:
 def session_channels(req: ApplyChannelsRequest) -> dict[str, Any]:
     try:
         status = session.apply_channel_layout(
-            layout=[slot.model_dump() for slot in req.channels],
+            layout=[_model_dump(slot) for slot in req.channels],
             preset_id=req.preset_id,
         )
         if status.get("device_key") and status.get("channel_layout"):

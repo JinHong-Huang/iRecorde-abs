@@ -1,3 +1,4 @@
+from __future__ import annotations
 from .windows import _msbt as bt
 from . import *
 

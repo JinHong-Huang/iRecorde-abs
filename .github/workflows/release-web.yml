@@ -294,6 +294,189 @@ jobs:
             release_assets/eConEXG-Web-linux-arm64.deb
             release_assets/eConEXG-Web-linux-arm64.rpm
 
+  build-linux-loong64:
+    name: Build Linux loong64 (LoongArch New World - Debian/Loongnix 25)
+    needs: build-frontend
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download built frontend static files
+        uses: actions/download-artifact@v4
+        with:
+          name: frontend-dist
+          path: web_app/backend/static
+
+      - name: Set up QEMU binfmt for loong64
+        run: |
+          docker run --privileged --rm ghcr.io/loong64/binfmt --install all
+          ls -la /proc/sys/fs/binfmt_misc/
+
+      - name: Build and smoke test Linux loong64 inside Debian Trixie loong64 container
+        run: |
+          docker run --rm -i --platform linux/loong64 \
+            -v "${GITHUB_WORKSPACE}:/work" \
+            -w /work \
+            -e HOST_UID="$(id -u)" \
+            -e HOST_GID="$(id -g)" \
+            ghcr.io/loong64/debian:trixie-slim bash -euo pipefail -s <<'DOCKER_EOF'
+          export DEBIAN_FRONTEND=noninteractive
+          trap 'chown -R "${HOST_UID}:${HOST_GID}" /work/dist_out /work/build_out /work/src/eConEXG/iSensysS/transform.so 2>/dev/null || true' EXIT
+          uname -m
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates gcc g++ make binutils file zlib1g-dev \
+            libusb-1.0-0 libusb-1.0-0-dev \
+            python3 python3-dev python3-venv python3-pip python3-wheel python3-setuptools \
+            python3-numpy python3-serial cython3
+          for pkg in python3-pydantic python3-fastapi python3-uvicorn python3-websockets python3-usb; do
+            apt-get install -y --no-install-recommends "${pkg}" || true
+          done
+
+          gcc -O2 -shared -fPIC src/eConEXG/iSensysS/transform.c -o src/eConEXG/iSensysS/transform.so
+          file src/eConEXG/iSensysS/transform.so
+
+          python3 -m venv --system-site-packages /tmp/loong-venv
+          VENV_PY=/tmp/loong-venv/bin/python
+          VENV_PIP=/tmp/loong-venv/bin/pip
+
+          if "${VENV_PY}" -c "import pydantic" 2>/dev/null; then
+            echo "Reusing Debian precompiled loong64 pydantic"
+            "${VENV_PIP}" install --no-deps --no-build-isolation .
+            "${VENV_PIP}" install "fastapi>=0.103.0" "uvicorn>=0.23.0" "websockets>=11.0" "pyserial>=3.5" "pyusb>=1.2.1"
+          else
+            "${VENV_PIP}" install -r web_app/backend/requirements-loongarch.txt
+            "${VENV_PIP}" install --no-deps --no-build-isolation .
+            "${VENV_PIP}" install "pyusb>=1.2.1"
+          fi
+
+          # Compile pyEDFlib against system numpy & cython3 without isolated numpy rebuild
+          if "${VENV_PIP}" install --no-build-isolation "pyEDFlib>=0.1.38" && "${VENV_PY}" -c "import pyedflib, pyedflib._extensions._pyedflib as ext; print('pyedflib OK:', pyedflib.__version__, ext.__file__)"; then
+            export ECONEXG_ALLOW_NO_BDF=0
+          else
+            echo "Warning: pyEDFlib failed on loong64; continuing with ECONEXG_ALLOW_NO_BDF=1"
+            export ECONEXG_ALLOW_NO_BDF=1
+          fi
+
+          # Build PyInstaller bootloader natively for loong64
+          "${VENV_PIP}" install packaging altgraph pyinstaller-hooks-contrib setuptools wheel
+          PYINSTALLER_COMPILE_BOOTLOADER=1 "${VENV_PIP}" install --no-build-isolation --no-binary pyinstaller pyinstaller
+
+          "${VENV_PY}" -m PyInstaller --noconfirm --clean --distpath dist_out --workpath build_out web_app/packaging/econexg_web.spec
+          cp web_app/packaging/install_udev_rules.sh dist_out/eConEXG-Web/
+          cp web_app/packaging/README_RELEASE.md dist_out/eConEXG-Web/
+          chmod +x dist_out/eConEXG-Web/eConEXG-Web dist_out/eConEXG-Web/install_udev_rules.sh
+          file dist_out/eConEXG-Web/eConEXG-Web
+
+          SMOKE_DIR="$(mktemp -d)"
+          ./dist_out/eConEXG-Web/eConEXG-Web --no-browser --port 18999 --recordings-dir "${SMOKE_DIR}" --montages-dir "${SMOKE_DIR}/montages" --settings-file "${SMOKE_DIR}/settings.json" &
+          SERVER_PID=$!
+          (
+          "${VENV_PY}" - <<'PY'
+          import json, os, time, urllib.error, urllib.request
+
+          def api(path, method="GET", body=None):
+              data = json.dumps(body).encode() if body is not None else None
+              headers = {"Content-Type": "application/json"} if body is not None else {}
+              req = urllib.request.Request(f"http://127.0.0.1:18999{path}", data=data, headers=headers, method=method)
+              try:
+                  with urllib.request.urlopen(req, timeout=10) as r:
+                      assert r.status == 200
+                      return json.loads(r.read().decode())
+              except urllib.error.HTTPError as exc:
+                  err_body = exc.read().decode("utf-8", errors="replace")
+                  raise RuntimeError(f"HTTP {exc.code} on {method} {path}: {err_body}") from exc
+
+          for _ in range(90):
+              try:
+                  health = api("/api/health")
+                  assert health["status"] == "ok" and health["static_ready"] is True
+                  break
+              except Exception:
+                  time.sleep(0.5)
+          else:
+              raise RuntimeError("Loong64 server health check timed out")
+          cat = api("/api/devices/catalog")
+          assert {"mock", "irecorder", "ifocus", "dfocus", "econalpha", "isensyss", "isensysc"} <= {d["device_key"] for d in cat["devices"]}
+          with urllib.request.urlopen("http://127.0.0.1:18999/", timeout=5) as r:
+              assert '<div id="app">' in r.read().decode()
+          api("/api/session/connect", "POST", {"device_key": "mock", "target": "SIM-001", "fs": 500, "subtype": "Mock-8"})
+          api("/api/session/acquisition/start", "POST")
+          if os.environ.get("ECONEXG_ALLOW_NO_BDF", "0") != "1":
+              bdf_st = api("/api/session/bdf/start", "POST", {"filename": "smoke.bdf"})
+              assert bdf_st["bdf"]["active"] is True
+              time.sleep(1.2)
+              api("/api/session/bdf/stop", "POST")
+          else:
+              time.sleep(0.8)
+          api("/api/session/disconnect", "POST")
+          api("/api/system/shutdown", "POST")
+          PY
+          ) || { kill "${SERVER_PID}" 2>/dev/null || true; rm -rf "${SMOKE_DIR}"; exit 1; }
+          wait $SERVER_PID
+          rm -rf "${SMOKE_DIR}"
+          DOCKER_EOF
+
+      - name: Package Linux loong64 tarball, deb, and rpm
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y rpm
+          mkdir -p release_assets
+          tar -C dist_out -czf release_assets/eConEXG-Web-linux-loong64.tar.gz eConEXG-Web
+          python3 scripts/build_linux_packages.py \
+            --app econexg \
+            --arch loong64 \
+            --dist-dir dist_out/eConEXG-Web \
+            --out-dir release_assets \
+            --version "${GITHUB_REF_NAME}"
+          dpkg-deb --info release_assets/eConEXG-Web-linux-loong64.deb | grep -q "Architecture: loong64"
+          rpm -qip release_assets/eConEXG-Web-linux-loong64.rpm | grep -q "loongarch64"
+
+      - name: Upload Linux loong64 artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-linux-loong64
+          path: |
+            release_assets/eConEXG-Web-linux-loong64.tar.gz
+            release_assets/eConEXG-Web-linux-loong64.deb
+            release_assets/eConEXG-Web-linux-loong64.rpm
+
+  build-kylin-loongarch64-bundle:
+    name: Build Kylin V10 / Old-World LoongArch64 Bundle (Prebuilt Frontend)
+    needs: build-frontend
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download built frontend static files
+        uses: actions/download-artifact@v4
+        with:
+          name: frontend-dist
+          path: web_app/backend/static
+
+      - name: Assemble Kylin V10 LoongArch64 ready-to-install bundle
+        run: |
+          mkdir -p stage_kylin/eConEXG-Web-kylin-loongarch64 release_assets
+          DEST="stage_kylin/eConEXG-Web-kylin-loongarch64"
+          cp -a pyproject.toml LICENSE README.md Makefile "${DEST}/"
+          cp -a src "${DEST}/"
+          mkdir -p "${DEST}/web_app" "${DEST}/scripts" "${DEST}/docs"
+          cp -a web_app/backend web_app/packaging "${DEST}/web_app/"
+          cp -a scripts/kylin_loongarch_setup.sh scripts/build_linux_packages.py "${DEST}/scripts/"
+          cp -a docs/KYLIN_LOONGARCH.md "${DEST}/docs/"
+          chmod +x "${DEST}/scripts/kylin_loongarch_setup.sh" "${DEST}/web_app/packaging/install_udev_rules.sh"
+          tar -C stage_kylin -czf release_assets/eConEXG-Web-kylin-loongarch64-bundle.tar.gz eConEXG-Web-kylin-loongarch64
+          ls -lh release_assets/eConEXG-Web-kylin-loongarch64-bundle.tar.gz
+
+      - name: Upload Kylin LoongArch64 bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-kylin-loongarch64-bundle
+          path: release_assets/eConEXG-Web-kylin-loongarch64-bundle.tar.gz
+
   build-windows-amd64:
     name: Build Windows amd64
     needs: build-frontend
@@ -467,7 +650,7 @@ jobs:
 
   release:
     name: Create GitHub Release
-    needs: [build-linux-amd64, build-linux-arm64, build-windows-amd64]
+    needs: [build-linux-amd64, build-linux-arm64, build-linux-loong64, build-kylin-loongarch64-bundle, build-windows-amd64]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-22.04
     steps:
@@ -494,5 +677,9 @@ jobs:
             artifacts/eConEXG-Web-linux-arm64.tar.gz
             artifacts/eConEXG-Web-linux-arm64.deb
             artifacts/eConEXG-Web-linux-arm64.rpm
+            artifacts/eConEXG-Web-linux-loong64.tar.gz
+            artifacts/eConEXG-Web-linux-loong64.deb
+            artifacts/eConEXG-Web-linux-loong64.rpm
+            artifacts/eConEXG-Web-kylin-loongarch64-bundle.tar.gz
             artifacts/eConEXG-Web-windows-amd64.zip
             artifacts/SHA256SUMS.txt

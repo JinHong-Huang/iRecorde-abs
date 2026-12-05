@@ -4,7 +4,7 @@ import asyncio
 import sys
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Dict, Optional
 
 from fastapi import Body, FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
@@ -47,13 +47,20 @@ def set_shutdown_hook(hook: Optional[Callable[[], None]]) -> None:
     _shutdown_hook = hook
 
 
+def _model_dump(model: BaseModel) -> Dict[str, Any]:
+    """Return dict from a Pydantic v1 or v2 BaseModel (supports Rust-free v1 on LoongArch)."""
+    if hasattr(model, "model_dump"):
+        return model.model_dump()  # type: ignore[no-any-return]
+    return model.dict()  # type: ignore[no-any-return]
+
+
 class TriggerConnectRequest(BaseModel):
     mode: str = "wireless"
     port: str = ""
     relay_url: str = "http://127.0.0.1:18080"
     strategy: str = "stimulus"
     min_interval_ms: int = 55
-    codes: dict[str, int] = Field(default_factory=lambda: dict(DEFAULT_TRIGGER_CODES))
+    codes: Dict[str, int] = Field(default_factory=lambda: dict(DEFAULT_TRIGGER_CODES))
 
 
 class TriggerTestRequest(BaseModel):
@@ -62,8 +69,8 @@ class TriggerTestRequest(BaseModel):
 
 
 class StartSessionRequest(BaseModel):
-    participant: dict[str, Any]
-    config: Optional[dict[str, Any]] = None
+    participant: Dict[str, Any]
+    config: Optional[Dict[str, Any]] = None
 
 
 class SessionActionRequest(BaseModel):
@@ -146,7 +153,7 @@ def get_config() -> dict[str, Any]:
 
 
 @app.put("/api/config")
-def put_config(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+def put_config(payload: Dict[str, Any] = Body(...)) -> dict[str, Any]:
     try:
         updated = manager.update_config(payload)
         manager._broadcast(manager.monitor_snapshot())
@@ -175,10 +182,11 @@ def trigger_status() -> dict[str, Any]:
 @app.post("/api/trigger/connect")
 def trigger_connect(req: TriggerConnectRequest) -> dict[str, Any]:
     try:
-        cfg = TriggerConfig.from_dict(req.model_dump())
+        req_data = _model_dump(req)
+        cfg = TriggerConfig.from_dict(req_data)
         status = manager.trigger.connect(cfg)
         current_cfg = manager.get_config()
-        current_cfg["trigger"] = req.model_dump()
+        current_cfg["trigger"] = req_data
         manager.update_config(current_cfg)
         manager._broadcast(manager.monitor_snapshot())
         return status

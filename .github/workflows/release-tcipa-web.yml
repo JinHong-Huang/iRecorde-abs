@@ -326,6 +326,196 @@ jobs:
             release_assets/TCIPA-Web-linux-arm64.deb
             release_assets/TCIPA-Web-linux-arm64.rpm
 
+  build-linux-loong64:
+    name: Build TCIPA Linux loong64 (LoongArch New World - Debian/Loongnix 25)
+    needs: build-frontend
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download built frontend static files
+        uses: actions/download-artifact@v4
+        with:
+          name: tcipa-frontend-dist
+          path: tcipa/tcipa_web/backend/static
+
+      - name: Set up QEMU binfmt for loong64
+        run: |
+          docker run --privileged --rm ghcr.io/loong64/binfmt --install all
+          ls -la /proc/sys/fs/binfmt_misc/
+
+      - name: Build and smoke test Linux loong64 inside Debian Trixie loong64 container
+        run: |
+          docker run --rm -i --platform linux/loong64 \
+            -v "${GITHUB_WORKSPACE}:/work" \
+            -w /work \
+            -e HOST_UID="$(id -u)" \
+            -e HOST_GID="$(id -g)" \
+            ghcr.io/loong64/debian:trixie-slim bash -euo pipefail -s <<'DOCKER_EOF'
+          export DEBIAN_FRONTEND=noninteractive
+          trap 'chown -R "${HOST_UID}:${HOST_GID}" /work/dist_out /work/build_out 2>/dev/null || true' EXIT
+          uname -m
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates gcc g++ make binutils file zlib1g-dev \
+            python3 python3-dev python3-venv python3-pip python3-wheel python3-setuptools \
+            python3-numpy python3-serial
+          for pkg in python3-pydantic python3-fastapi python3-uvicorn python3-websockets; do
+            apt-get install -y --no-install-recommends "${pkg}" || true
+          done
+
+          python3 -m venv --system-site-packages /tmp/loong-venv
+          VENV_PY=/tmp/loong-venv/bin/python
+          VENV_PIP=/tmp/loong-venv/bin/pip
+
+          if "${VENV_PY}" -c "import pydantic" 2>/dev/null; then
+            echo "Reusing Debian precompiled loong64 pydantic"
+            "${VENV_PIP}" install "fastapi>=0.103.0" "uvicorn>=0.23.0" "websockets>=11.0" "pyserial>=3.5"
+          else
+            "${VENV_PIP}" install -r tcipa/tcipa_web/requirements-loongarch.txt
+          fi
+
+          # Build PyInstaller bootloader natively for loong64
+          "${VENV_PIP}" install packaging altgraph pyinstaller-hooks-contrib setuptools wheel
+          PYINSTALLER_COMPILE_BOOTLOADER=1 "${VENV_PIP}" install --no-build-isolation --no-binary pyinstaller pyinstaller
+
+          "${VENV_PY}" -m PyInstaller --noconfirm --clean --distpath dist_out --workpath build_out tcipa/tcipa_web/packaging/tcipa_web.spec
+          cp tcipa/tcipa_web/packaging/install_udev_rules.sh dist_out/TCIPA-Web/
+          cp tcipa/tcipa_web/packaging/README_RELEASE.md dist_out/TCIPA-Web/
+          chmod +x dist_out/TCIPA-Web/TCIPA-Web dist_out/TCIPA-Web/install_udev_rules.sh
+          file dist_out/TCIPA-Web/TCIPA-Web
+
+          SMOKE_DIR="$(mktemp -d)"
+          export SMOKE_DIR
+          ./dist_out/TCIPA-Web/TCIPA-Web --no-browser --port 18998 --data-dir "${SMOKE_DIR}/data" --config-file "${SMOKE_DIR}/config.ini" &
+          SERVER_PID=$!
+          (
+          "${VENV_PY}" - <<'PY'
+          import json, os, pathlib, re, time, urllib.error, urllib.request
+
+          def api(path, method="GET", body=None):
+              data = json.dumps(body, ensure_ascii=False).encode("utf-8") if body is not None else None
+              headers = {"Content-Type": "application/json; charset=utf-8"} if body is not None else {}
+              req = urllib.request.Request(f"http://127.0.0.1:18998{path}", data=data, headers=headers, method=method)
+              try:
+                  with urllib.request.urlopen(req, timeout=10) as r:
+                      assert r.status == 200
+                      return json.loads(r.read().decode("utf-8"))
+              except urllib.error.HTTPError as exc:
+                  err_body = exc.read().decode("utf-8", errors="replace")
+                  raise RuntimeError(f"HTTP {exc.code} on {method} {path}: {err_body}") from exc
+
+          for _ in range(90):
+              try:
+                  health = api("/api/health")
+                  assert health["status"] == "ok"
+                  assert health["static_ready"] is True
+                  assert health["figure_dir_ready"] is True
+                  break
+              except Exception:
+                  time.sleep(0.5)
+          else:
+              raise RuntimeError("TCIPA loong64 server health check timed out")
+
+          with urllib.request.urlopen("http://127.0.0.1:18998/start", timeout=5) as r:
+              assert r.status == 200
+              html = r.read().decode("utf-8")
+              assert '<div id="app">' in html
+
+          asset_urls = re.findall(r'(?:src|href)="(/assets/[^"]+)"', html)
+          assert asset_urls, "Expected bundled JS/CSS URLs in index.html"
+          for asset_url in asset_urls + ["/assets/figures/rule.png", "/assets/figures/cauc-S0.png"]:
+              with urllib.request.urlopen(f"http://127.0.0.1:18998{asset_url}", timeout=5) as r:
+                  assert r.status == 200, asset_url
+
+          api("/api/session/start", "POST", {
+              "participant": {
+                  "identity_type": "学生证",
+                  "participant_id": "SMOKE01",
+                  "name": "SmokeTest",
+                  "age": 22,
+                  "gender": "男",
+                  "infection_history": "否",
+                  "vision": "正常",
+              }
+          })
+          api("/api/session/begin", "POST")
+          resp = api("/api/session/respond", "POST", {"decision": "I", "rt_seconds": 0.42})
+          assert resp["order"] == 1
+          summary = api("/api/session/complete", "POST")
+          assert summary["total_trials"] == 1
+
+          data_dir = pathlib.Path(os.environ["SMOKE_DIR"]) / "data"
+          assert list(data_dir.rglob("*.csv")), "Expected CSV output in data dir"
+          assert list(data_dir.rglob("*.json")), "Expected JSON output in data dir"
+
+          api("/api/system/shutdown", "POST")
+          PY
+          ) || { kill "${SERVER_PID}" 2>/dev/null || true; rm -rf "${SMOKE_DIR}"; exit 1; }
+          wait $SERVER_PID
+          rm -rf "${SMOKE_DIR}"
+          DOCKER_EOF
+
+      - name: Package Linux loong64 tarball, deb, and rpm
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y rpm
+          mkdir -p release_assets
+          tar -C dist_out -czf release_assets/TCIPA-Web-linux-loong64.tar.gz TCIPA-Web
+          python3 scripts/build_linux_packages.py \
+            --app tcipa \
+            --arch loong64 \
+            --dist-dir dist_out/TCIPA-Web \
+            --out-dir release_assets \
+            --version "${GITHUB_REF_NAME}"
+          dpkg-deb --info release_assets/TCIPA-Web-linux-loong64.deb | grep -q "Architecture: loong64"
+          rpm -qip release_assets/TCIPA-Web-linux-loong64.rpm | grep -q "loongarch64"
+
+      - name: Upload Linux loong64 artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: tcipa-release-linux-loong64
+          path: |
+            release_assets/TCIPA-Web-linux-loong64.tar.gz
+            release_assets/TCIPA-Web-linux-loong64.deb
+            release_assets/TCIPA-Web-linux-loong64.rpm
+
+  build-kylin-loongarch64-bundle:
+    name: Build TCIPA Kylin V10 / Old-World LoongArch64 Bundle (Prebuilt Frontend)
+    needs: build-frontend
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download built frontend static files
+        uses: actions/download-artifact@v4
+        with:
+          name: tcipa-frontend-dist
+          path: tcipa/tcipa_web/backend/static
+
+      - name: Assemble Kylin V10 LoongArch64 ready-to-install bundle
+        run: |
+          mkdir -p stage_kylin/TCIPA-Web-kylin-loongarch64 release_assets
+          DEST="stage_kylin/TCIPA-Web-kylin-loongarch64"
+          cp -a LICENSE "${DEST}/"
+          mkdir -p "${DEST}/tcipa/tcipa_web" "${DEST}/web_app/backend" "${DEST}/scripts" "${DEST}/docs"
+          cp -a tcipa/tcipa_web/backend tcipa/tcipa_web/assets tcipa/tcipa_web/packaging tcipa/tcipa_web/requirements*.txt "${DEST}/tcipa/tcipa_web/"
+          cp -a web_app/backend/requirements-loongarch.txt "${DEST}/web_app/backend/"
+          cp -a scripts/kylin_loongarch_setup.sh scripts/build_linux_packages.py "${DEST}/scripts/"
+          cp -a docs/KYLIN_LOONGARCH.md "${DEST}/docs/"
+          chmod +x "${DEST}/scripts/kylin_loongarch_setup.sh" "${DEST}/tcipa/tcipa_web/packaging/install_udev_rules.sh"
+          tar -C stage_kylin -czf release_assets/TCIPA-Web-kylin-loongarch64-bundle.tar.gz TCIPA-Web-kylin-loongarch64
+          ls -lh release_assets/TCIPA-Web-kylin-loongarch64-bundle.tar.gz
+
+      - name: Upload TCIPA Kylin LoongArch64 bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: tcipa-release-kylin-loongarch64-bundle
+          path: release_assets/TCIPA-Web-kylin-loongarch64-bundle.tar.gz
+
   build-windows-amd64:
     name: Build TCIPA Windows amd64
     needs: build-frontend
@@ -436,7 +626,7 @@ jobs:
 
   release:
     name: Create TCIPA Web GitHub Release
-    needs: [build-linux-amd64, build-linux-arm64, build-windows-amd64]
+    needs: [build-linux-amd64, build-linux-arm64, build-linux-loong64, build-kylin-loongarch64-bundle, build-windows-amd64]
     if: startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/tags/tcipa-v')
     runs-on: ubuntu-22.04
     steps:
@@ -463,5 +653,9 @@ jobs:
             artifacts/TCIPA-Web-linux-arm64.tar.gz
             artifacts/TCIPA-Web-linux-arm64.deb
             artifacts/TCIPA-Web-linux-arm64.rpm
+            artifacts/TCIPA-Web-linux-loong64.tar.gz
+            artifacts/TCIPA-Web-linux-loong64.deb
+            artifacts/TCIPA-Web-linux-loong64.rpm
+            artifacts/TCIPA-Web-kylin-loongarch64-bundle.tar.gz
             artifacts/TCIPA-Web-windows-amd64.zip
             artifacts/SHA256SUMS-TCIPA-Web.txt

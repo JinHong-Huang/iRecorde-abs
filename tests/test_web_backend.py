@@ -535,17 +535,37 @@ def test_linux_deb_rpm_packaging_script_and_opt_fallback(
         assert (stage / "usr" / "share" / "applications" / f"{meta.pkg_name}.desktop").is_file()
         assert (stage / "etc" / "udev" / "rules.d" / meta.udev_filename).is_file()
 
-        for arch, expected_rpm in (("amd64", "x86_64"), ("arm64", "aarch64")):
-            ctrl = mod.render_deb_control(meta, "0.1.145", arch, 1024)
+        for arch, expected_deb, expected_rpm in (
+            ("amd64", "amd64", "x86_64"),
+            ("arm64", "arm64", "aarch64"),
+            ("loongarch64", "loongarch64", "loongarch64"),
+            ("loong64", "loong64", "loongarch64"),
+        ):
+            assert mod.ARCH_MAP[arch]["deb"] == expected_deb
+            assert mod.ARCH_MAP[arch]["rpm"] == expected_rpm
+            ctrl = mod.render_deb_control(meta, "0.1.145", expected_deb, 1024)
             assert f"Package: {meta.pkg_name}" in ctrl
-            assert f"Architecture: {arch}" in ctrl
+            assert f"Architecture: {expected_deb}" in ctrl
             rpm_spec = mod.render_rpm_spec(meta, "0.1.145", expected_rpm, stage)
             assert "AutoReqProv:    no" in rpm_spec
             assert "%global __os_install_post %{nil}" in rpm_spec
             assert f"ExclusiveArch:  {expected_rpm}" in rpm_spec
 
-    # Verify frozen runtime directory rules across writable dir, /opt/, macOS .app, and env override
+    # Verify _model_dump helper works for both Pydantic v2 (model_dump) and v1 (dict)
     from web_app.backend import main as econ_main
+
+    class _FakeV1Model:
+        def dict(self):
+            return {"ok": "v1"}
+
+    class _FakeV2Model:
+        def model_dump(self):
+            return {"ok": "v2"}
+
+    assert econ_main._model_dump(_FakeV1Model()) == {"ok": "v1"}  # type: ignore[arg-type]
+    assert econ_main._model_dump(_FakeV2Model()) == {"ok": "v2"}  # type: ignore[arg-type]
+
+    # Verify frozen runtime directory rules across writable dir, /opt/, macOS .app, and env override
 
     monkeypatch.delenv("ECONEXG_DATA_DIR", raising=False)
 

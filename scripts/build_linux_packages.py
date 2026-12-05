@@ -1,19 +1,22 @@
 #!/usr/bin/env python3
 """Build Linux .deb and .rpm installer packages from a PyInstaller onedir bundle.
 
-Supports both amd64 (x86_64) and arm64 (aarch64) targets from an Ubuntu host
-without stripping or rewriting PyInstaller ELF payloads.
+Supports amd64 (x86_64), arm64 (aarch64), loongarch64 (Kylin V10 / UOS 20 /
+Loongnix 20 Old World), and loong64 (Debian / Loongnix 25 New World) without
+stripping or rewriting PyInstaller ELF payloads.
 """
 from __future__ import annotations
 
 import argparse
 import os
+import platform
 import re
 import shutil
 import subprocess
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Optional
 
 
 @dataclass(frozen=True)
@@ -79,7 +82,43 @@ APP_META: dict[str, AppPackageMeta] = {
 ARCH_MAP: dict[str, dict[str, str]] = {
     "amd64": {"deb": "amd64", "rpm": "x86_64", "rpm_target": "x86_64-linux"},
     "arm64": {"deb": "arm64", "rpm": "aarch64", "rpm_target": "aarch64-linux"},
+    # LoongArch Old World (Kylin V10 / UOS 20 / Loongnix 20): dpkg arch is `loongarch64`
+    "loongarch64": {
+        "deb": "loongarch64",
+        "rpm": "loongarch64",
+        "rpm_target": "loongarch64-linux",
+    },
+    # LoongArch New World (Debian trixie/sid / Loongnix 25): dpkg arch is `loong64`
+    "loong64": {
+        "deb": "loong64",
+        "rpm": "loongarch64",
+        "rpm_target": "loongarch64-linux",
+    },
 }
+
+
+def detect_host_arch() -> str:
+    """Detect native Linux packaging architecture key for ARCH_MAP."""
+    if shutil.which("dpkg"):
+        try:
+            out = subprocess.check_output(
+                ["dpkg", "--print-architecture"], text=True, timeout=5
+            ).strip().lower()
+            if out in ARCH_MAP:
+                return out
+        except Exception:
+            pass
+    machine = platform.machine().strip().lower()
+    if machine in ("x86_64", "amd64"):
+        return "amd64"
+    if machine in ("aarch64", "arm64"):
+        return "arm64"
+    if machine in ("loongarch64", "loong64"):
+        # Distinguish LoongArch New World vs Old World via dynamic linker path
+        if Path("/lib64/ld-linux-loongarch-lp64d.so.1").exists():
+            return "loong64"
+        return "loongarch64"
+    raise RuntimeError(f"Unsupported host architecture for packaging: {machine!r}")
 
 POSTINST_SCRIPT = """#!/bin/sh
 set -e
@@ -94,7 +133,7 @@ exit 0
 """
 
 
-def normalize_version(raw: str | None) -> str:
+def normalize_version(raw: Optional[str]) -> str:
     """Normalize a git tag or ref name into a clean numeric deb/rpm version string."""
     text = (raw or "").strip()
     if text.startswith("refs/tags/"):
@@ -321,7 +360,11 @@ def build_rpm(
 def main() -> None:
     parser = argparse.ArgumentParser(description="Build Linux .deb and .rpm packages")
     parser.add_argument("--app", required=True, choices=sorted(APP_META.keys()))
-    parser.add_argument("--arch", required=True, choices=sorted(ARCH_MAP.keys()))
+    parser.add_argument(
+        "--arch",
+        required=True,
+        choices=["auto"] + sorted(ARCH_MAP.keys()),
+    )
     parser.add_argument("--dist-dir", required=True, help="PyInstaller output directory")
     parser.add_argument("--out-dir", required=True, help="Output directory for packages")
     parser.add_argument(
@@ -337,6 +380,7 @@ def main() -> None:
     args = parser.parse_args()
 
     meta = APP_META[args.app]
+    arch = detect_host_arch() if args.arch == "auto" else args.arch
     version = normalize_version(args.version)
     formats = [f.strip().lower() for f in args.formats.split(",") if f.strip()]
     dist_dir = Path(args.dist_dir).resolve()
@@ -345,10 +389,10 @@ def main() -> None:
     with tempfile.TemporaryDirectory(prefix=f"stage_{meta.pkg_name}_") as tmp:
         stage_root = stage_filesystem(meta, dist_dir, Path(tmp) / "root")
         if "deb" in formats:
-            deb_path = build_deb(meta, args.arch, version, stage_root, out_dir)
+            deb_path = build_deb(meta, arch, version, stage_root, out_dir)
             print(f"Built DEB: {deb_path}", flush=True)
         if "rpm" in formats:
-            rpm_path = build_rpm(meta, args.arch, version, stage_root, out_dir)
+            rpm_path = build_rpm(meta, arch, version, stage_root, out_dir)
             print(f"Built RPM: {rpm_path}", flush=True)
 
 

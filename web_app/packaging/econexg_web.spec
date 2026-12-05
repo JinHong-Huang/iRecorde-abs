@@ -84,11 +84,14 @@ hiddenimports = [
     "uvicorn.logging",
     "uvicorn.loops",
     "uvicorn.loops.auto",
+    "uvicorn.loops.asyncio",
     "uvicorn.protocols",
     "uvicorn.protocols.http",
     "uvicorn.protocols.http.auto",
+    "uvicorn.protocols.http.h11_impl",
     "uvicorn.protocols.websockets",
     "uvicorn.protocols.websockets.auto",
+    "uvicorn.protocols.websockets.websockets_impl",
     "uvicorn.lifespan",
     "uvicorn.lifespan.on",
     "websockets",
@@ -135,6 +138,7 @@ elif CURR_OS == "Darwin":
         "eConEXG.iRecorder.physical_interface.wifi_macos",
     ]
 
+_ALLOW_NO_BDF = os.environ.get("ECONEXG_ALLOW_NO_BDF", "0") == "1"
 _collect_pkgs = ["eConEXG", "pylsl", "pyedflib"]
 if CURR_OS == "Darwin":
     _collect_pkgs.extend(["objc", "Foundation"])
@@ -143,7 +147,7 @@ for pkg in _collect_pkgs:
     if pkg == "pylsl" and not _HAS_PYLSL:
         continue
     if importlib.util.find_spec(pkg) is None:
-        if pkg == "pylsl":
+        if pkg == "pylsl" or (pkg == "pyedflib" and _ALLOW_NO_BDF):
             continue
         raise RuntimeError(f"Required package {pkg!r} is missing from packaging environment.")
     pkg_datas, pkg_binaries, pkg_hidden = collect_all(pkg)
@@ -188,6 +192,13 @@ if CURR_OS == "Linux":
             "/usr/lib/aarch64-linux-gnu/libusb-1.0.so.0",
             "/lib/aarch64-linux-gnu/libusb-1.0.so.0",
             "/usr/lib64/libusb-1.0.so.0",
+        ]
+    elif arch in ("loongarch64", "loong64"):
+        candidates = [
+            "/usr/lib/loongarch64-linux-gnu/libusb-1.0.so.0",
+            "/lib/loongarch64-linux-gnu/libusb-1.0.so.0",
+            "/usr/lib64/libusb-1.0.so.0",
+            "/lib64/libusb-1.0.so.0",
         ]
     else:
         candidates = [

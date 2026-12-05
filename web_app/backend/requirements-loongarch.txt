@@ -1,0 +1,9 @@
+# LoongArch (Kylin V10 / UOS 20 / Loongnix) pure-Python friendly dependencies.
+# Uses Pydantic v1 (<2) and pure-Python uvicorn to avoid requiring a Rust toolchain
+# (pydantic-core / watchfiles) or C uvloop/httptools wheels on LoongArch Old World.
+fastapi>=0.103.0,<0.116.0
+pydantic>=1.10.13,<2.0.0
+uvicorn>=0.23.0,<0.35.0
+websockets>=11.0,<14.0
+numpy>=1.21.0
+pyserial>=3.5
