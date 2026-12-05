@@ -119,7 +119,7 @@ setup_python_venv() {
   info "使用 PyPI 源: ${PIP_INDEX_URL}"
 
   # Keep pip modern enough for PEP 517 without breaking Python 3.8
-  "${VENV_PY}" -m pip install "${pip_args[@]}" --upgrade "pip<25" wheel setuptools || true
+  "${VENV_PY}" -m pip install "${pip_args[@]}" --upgrade "pip<25" wheel setuptools hatchling hatch-vcs || true
 
   local req_file="${REPO_ROOT}/web_app/backend/requirements-loongarch.txt"
   if [ ! -f "${req_file}" ]; then
@@ -308,8 +308,7 @@ cmd_build_deb() {
 
   if ! "${VENV_PY}" -c "import PyInstaller" 2>/dev/null; then
     info "在虚拟环境中编译安装 PyInstaller（龙芯需源码编译 bootloader）..."
-    "${VENV_PIP}" install -i "${PIP_INDEX_URL}" packaging altgraph pyinstaller-hooks-contrib setuptools wheel
-    PYINSTALLER_COMPILE_BOOTLOADER=1 "${VENV_PIP}" install -i "${PIP_INDEX_URL}" --no-build-isolation --no-binary pyinstaller pyinstaller
+    PYINSTALLER_COMPILE_BOOTLOADER=1 "${VENV_PIP}" install -i "${PIP_INDEX_URL}" --no-binary pyinstaller pyinstaller
   fi
 
   local ver="${VERSION:-1.0.0}"

@@ -344,11 +344,11 @@ jobs:
 
           if "${VENV_PY}" -c "import pydantic" 2>/dev/null; then
             echo "Reusing Debian precompiled loong64 pydantic"
-            "${VENV_PIP}" install --no-deps --no-build-isolation .
+            "${VENV_PIP}" install --no-deps .
             "${VENV_PIP}" install "fastapi>=0.103.0" "uvicorn>=0.23.0" "websockets>=11.0" "pyserial>=3.5" "pyusb>=1.2.1"
           else
             "${VENV_PIP}" install -r web_app/backend/requirements-loongarch.txt
-            "${VENV_PIP}" install --no-deps --no-build-isolation .
+            "${VENV_PIP}" install --no-deps .
             "${VENV_PIP}" install "pyusb>=1.2.1"
           fi
 
@@ -360,9 +360,8 @@ jobs:
             export ECONEXG_ALLOW_NO_BDF=1
           fi
 
-          # Build PyInstaller bootloader natively for loong64
-          "${VENV_PIP}" install packaging altgraph pyinstaller-hooks-contrib setuptools wheel
-          PYINSTALLER_COMPILE_BOOTLOADER=1 "${VENV_PIP}" install --no-build-isolation --no-binary pyinstaller pyinstaller
+          # Build PyInstaller bootloader natively for loong64 (let pip resolve PyInstaller's pure-Python build backend e.g. hatchling)
+          PYINSTALLER_COMPILE_BOOTLOADER=1 "${VENV_PIP}" install --no-binary pyinstaller pyinstaller
 
           "${VENV_PY}" -m PyInstaller --noconfirm --clean --distpath dist_out --workpath build_out web_app/packaging/econexg_web.spec
           cp web_app/packaging/install_udev_rules.sh dist_out/eConEXG-Web/

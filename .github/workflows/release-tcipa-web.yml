@@ -377,9 +377,8 @@ jobs:
             "${VENV_PIP}" install -r tcipa/tcipa_web/requirements-loongarch.txt
           fi
 
-          # Build PyInstaller bootloader natively for loong64
-          "${VENV_PIP}" install packaging altgraph pyinstaller-hooks-contrib setuptools wheel
-          PYINSTALLER_COMPILE_BOOTLOADER=1 "${VENV_PIP}" install --no-build-isolation --no-binary pyinstaller pyinstaller
+          # Build PyInstaller bootloader natively for loong64 (let pip resolve PyInstaller's pure-Python build backend e.g. hatchling)
+          PYINSTALLER_COMPILE_BOOTLOADER=1 "${VENV_PIP}" install --no-binary pyinstaller pyinstaller
 
           "${VENV_PY}" -m PyInstaller --noconfirm --clean --distpath dist_out --workpath build_out tcipa/tcipa_web/packaging/tcipa_web.spec
           cp tcipa/tcipa_web/packaging/install_udev_rules.sh dist_out/TCIPA-Web/
