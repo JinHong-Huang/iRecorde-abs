@@ -552,7 +552,36 @@ jobs:
             --index-url https://pypi.loongnix.cn/loongson/pypi/+simple/ \
             --only-binary :all: \
             "numpy>=1.21.0,<2.0.0"
-          "${VENV_PY}" -c "import numpy; print('Loongnix numpy wheel OK:', numpy.__version__)"
+
+          # cr.loongnix.cn python:3.10-slim-buster uses EXT_SUFFIX=.cpython-310.so (without multiarch
+          # triplet), while pypi.loongnix.cn wheels ship *.cpython-310-loongarch64-linux-gnu.so.
+          # Normalize installed extension filenames & dist-info RECORD so Python and PyInstaller find them.
+          "${VENV_PY}" - <<'PY'
+          import pathlib, re, sysconfig
+          ext = sysconfig.get_config_var("EXT_SUFFIX") or ".so"
+          paths = sysconfig.get_paths()
+          site_dirs = {pathlib.Path(paths["platlib"]).resolve(), pathlib.Path(paths["purelib"]).resolve()}
+          pat = re.compile(r"\.cpython-\d+[^.]*-loongarch64-linux-gnu\.so$")
+          rec_pat = re.compile(r"\.cpython-\d+[^.,]*-loongarch64-linux-gnu\.so(?=,)")
+          renamed = 0
+          for site in site_dirs:
+              for so in list(site.rglob("*-loongarch64-linux-gnu.so")):
+                  new_name = pat.sub(ext, so.name)
+                  if new_name != so.name:
+                      target = so.with_name(new_name)
+                      if not target.exists():
+                          so.rename(target)
+                          renamed += 1
+              if renamed:
+                  for rec in site.glob("*.dist-info/RECORD"):
+                      txt = rec.read_text(encoding="utf-8")
+                      new_txt = rec_pat.sub(ext, txt)
+                      if new_txt != txt:
+                          rec.write_text(new_txt, encoding="utf-8")
+          print(f"Normalized {renamed} Loongnix wheel extensions to EXT_SUFFIX={ext}")
+          PY
+
+          "${VENV_PY}" -c "import numpy as np; assert float(np.sum(np.arange(10))) == 45.0; print('Loongnix numpy wheel OK:', np.__version__)"
 
           "${VENV_PIP}" install --retries 5 --timeout 60 -r tcipa/tcipa_web/requirements-loongarch.txt
 
