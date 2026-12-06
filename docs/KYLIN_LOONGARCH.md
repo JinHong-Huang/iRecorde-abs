@@ -8,7 +8,26 @@
 
 ---
 
-## 一、准备工作（在开发机上）
+## 一、直接安装 GitHub Releases 预编译包（推荐）
+
+GitHub Actions 已直接为龙芯旧世界（ABI 1.0、`/lib64/ld.so.1`、glibc 2.28，适用于银河麒麟 V10 / UOS 20 / Loongnix 20）产出原生二进制安装包：
+
+- `eConEXG-Web-linux-loongarch64.deb` / `.rpm` / `.tar.gz`
+- `TCIPA-Web-linux-loongarch64.deb` / `.rpm` / `.tar.gz`
+
+在银河麒麟 V10 / UOS 20 / Loongnix 20 上下载对应 `.deb` 后直接安装：
+
+```bash
+sudo dpkg -i eConEXG-Web-linux-loongarch64.deb
+sudo dpkg -i TCIPA-Web-linux-loongarch64.deb
+```
+
+> 若系统为龙芯**新世界**（Debian 13 / Loongnix 25，`dpkg --print-architecture` 输出 `loong64`），请改用 `*-linux-loong64.deb`。
+> 若目标机器开启了麒麟安全中心（KYSEC）的「应用程序执行控制」，安装 `.deb` 后如提示未知程序拦截，请在「安全中心 → 应用程序控制」中放行 `/opt/econexg-web/eConEXG-Web` 与 `/opt/tcipa-web/TCIPA-Web`，或改用下方「源码虚拟环境方式」。
+
+---
+
+## 二、准备工作（如需在实机用源码脚本部署）
 
 确认两个前端已编译生成静态产物（只需在有 Node.js 的机器上执行一次）：
 
@@ -23,7 +42,7 @@ make tcipa-build
 
 ---
 
-## 二、在龙芯 3A5000 银河麒麟 V10 上一键安装与启动
+## 三、在龙芯 3A5000 银河麒麟 V10 上一键安装与启动（源码方式）
 
 进入项目根目录执行：
 
@@ -59,7 +78,7 @@ chmod +x scripts/kylin_loongarch_setup.sh
 
 ---
 
-## 三、在麒麟 V10 本机打包龙芯原生 `.deb`（可选）
+## 四、在麒麟 V10 本机打包龙芯原生 `.deb`（可选）
 
 如果希望分发给同架构的其他麒麟 V10 龙芯电脑安装：
 
@@ -78,10 +97,10 @@ sudo dpkg -i release_assets/TCIPA-Web-linux-loongarch64.deb
 
 ---
 
-## 四、常见问题
+## 五、常见问题
 
-1. **为什么不要用 GitHub Actions 里的 x86/ARM64 或新世界包？**
-   旧世界（`/lib64/ld.so.1`）与新世界（`/lib64/ld-linux-loongarch-lp64d.so.1`）二进制不互通，且不同架构不能混用；在麒麟 V10 实机执行本脚本可 100% 匹配本机 ABI。
+1. **为什么龙芯同时有 `loongarch64` 和 `loong64` 两种包？**
+   旧世界（`loongarch64`，`/lib64/ld.so.1`，glibc 2.28，对应银河麒麟 V10 / UOS 20 / Loongnix 20）与新世界（`loong64`，`/lib64/ld-linux-loongarch-lp64d.so.1`，对应 Debian 13 / Loongnix 25）二进制不互通；请通过 `dpkg --print-architecture` 确认本机架构后下载对应包。
 2. **离线/内网环境如何更换镜像源？**
    ```bash
    PIP_INDEX_URL=https://mirrors.aliyun.com/pypi/simple/ ./scripts/kylin_loongarch_setup.sh install

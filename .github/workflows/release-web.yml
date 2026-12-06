@@ -442,6 +442,202 @@ jobs:
             release_assets/eConEXG-Web-linux-loong64.deb
             release_assets/eConEXG-Web-linux-loong64.rpm
 
+  build-linux-loongarch64:
+    name: Build Linux loongarch64 (LoongArch Old World - Kylin V10 / UOS 20 / Loongnix 20)
+    needs: build-frontend
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download built frontend static files
+        uses: actions/download-artifact@v4
+        with:
+          name: frontend-dist
+          path: web_app/backend/static
+
+      - name: Set up Old-World QEMU binfmt for loongarch64
+        run: |
+          docker run --rm --privileged --entrypoint /bin/sh zhangguanzhang/qemu-user-static:9.2-loong64 -eu -c '
+            if [ ! -f /proc/sys/fs/binfmt_misc/register ]; then
+              mount binfmt_misc -t binfmt_misc /proc/sys/fs/binfmt_misc
+            fi
+            for f in /proc/sys/fs/binfmt_misc/*loong*; do
+              [ -f "$f" ] && echo -1 > "$f"
+            done
+            /usr/bin/qemu-loongarch64-static --version
+            printf "%s\n" ":qemu-loongarch64:M::\x7fELF\x02\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x02\x00\x02\x01:\xff\xff\xff\xff\xff\xff\xff\xfc\x00\xff\xff\xff\xff\xff\xff\xff\xfe\xff\xff\xff:/usr/bin/qemu-loongarch64-static:F" > /proc/sys/fs/binfmt_misc/register
+            cat /proc/sys/fs/binfmt_misc/qemu-loongarch64
+          '
+
+      - name: Build and smoke test Linux loongarch64 inside Loongnix 20 Old-World container
+        run: |
+          IMAGE="cr.loongnix.cn/library/python:3.10-slim-buster"
+          for attempt in 1 2 3; do
+            if docker pull --platform linux/loong64 "${IMAGE}"; then
+              break
+            fi
+            if [ "${attempt}" -eq 3 ]; then
+              exit 1
+            fi
+            sleep 10
+          done
+
+          docker run --rm -i --platform linux/loong64 \
+            -v "${GITHUB_WORKSPACE}:/work" \
+            -w /work \
+            -e HOST_UID="$(id -u)" \
+            -e HOST_GID="$(id -g)" \
+            "${IMAGE}" bash -euo pipefail -s <<'DOCKER_EOF'
+          export DEBIAN_FRONTEND=noninteractive
+          trap 'chown -R "${HOST_UID}:${HOST_GID}" /work/dist_out /work/build_out /work/src/eConEXG/iSensysS/transform.so 2>/dev/null || true' EXIT
+          uname -m
+          dpkg --print-architecture
+          test "$(dpkg --print-architecture)" = "loongarch64"
+          test -e /lib64/ld.so.1
+          python3 --version
+
+          apt-get -o Acquire::Retries=5 -o Acquire::https::Timeout=60 update
+          apt-get -o Acquire::Retries=5 -o Acquire::https::Timeout=60 install -y --no-install-recommends \
+            gcc g++ make binutils file zlib1g-dev \
+            libusb-1.0-0 libusb-1.0-0-dev
+
+          gcc -O2 -shared -fPIC src/eConEXG/iSensysS/transform.c -o src/eConEXG/iSensysS/transform.so
+          file src/eConEXG/iSensysS/transform.so
+
+          python3 -m venv /tmp/loongarch-venv
+          VENV_PY=/tmp/loongarch-venv/bin/python
+          VENV_PIP=/tmp/loongarch-venv/bin/pip
+
+          "${VENV_PY}" -m pip install --retries 5 --timeout 60 --upgrade pip wheel setuptools
+
+          # Install precompiled Old-World (glibc 2.28 / ABI 1.0) loongarch64 wheels from Loongnix PyPI
+          "${VENV_PIP}" install --retries 5 --timeout 60 \
+            --index-url https://pypi.loongnix.cn/loongson/pypi/+simple/ \
+            --only-binary :all: \
+            "numpy>=1.21.0,<2.0.0" "cython"
+          "${VENV_PY}" -c "import numpy, Cython; print('Loongnix wheels OK: numpy=', numpy.__version__, 'cython=', Cython.__version__)"
+
+          "${VENV_PIP}" install --retries 5 --timeout 60 -r web_app/backend/requirements-loongarch.txt
+          "${VENV_PIP}" install --retries 5 --timeout 60 --no-deps .
+          "${VENV_PIP}" install --retries 5 --timeout 60 "pyusb>=1.2.1"
+
+          # Compile pyEDFlib against preinstalled Old-World numpy & cython without isolated numpy rebuild
+          if "${VENV_PIP}" install --retries 5 --timeout 60 --no-build-isolation "pyEDFlib>=0.1.38" && "${VENV_PY}" -c "import pyedflib, pyedflib._extensions._pyedflib as ext; print('pyedflib OK:', pyedflib.__version__, ext.__file__)"; then
+            export ECONEXG_ALLOW_NO_BDF=0
+          else
+            echo "Warning: pyEDFlib failed on loongarch64; continuing with ECONEXG_ALLOW_NO_BDF=1"
+            export ECONEXG_ALLOW_NO_BDF=1
+          fi
+
+          # Build PyInstaller bootloader natively for Old-World loongarch64
+          PYINSTALLER_COMPILE_BOOTLOADER=1 "${VENV_PIP}" install --retries 5 --timeout 60 --no-binary pyinstaller pyinstaller
+
+          "${VENV_PY}" -m PyInstaller --noconfirm --clean --distpath dist_out --workpath build_out web_app/packaging/econexg_web.spec
+          cp web_app/packaging/install_udev_rules.sh dist_out/eConEXG-Web/
+          cp web_app/packaging/README_RELEASE.md dist_out/eConEXG-Web/
+          chmod +x dist_out/eConEXG-Web/eConEXG-Web dist_out/eConEXG-Web/install_udev_rules.sh
+          file dist_out/eConEXG-Web/eConEXG-Web
+
+          # Verify produced ELF uses Old-World ABI 1.0 (/lib64/ld.so.1, GLIBC <= 2.28)
+          "${VENV_PY}" - <<'PY'
+          import re, struct, subprocess
+          for bin_path, need_interp in [
+              ("dist_out/eConEXG-Web/eConEXG-Web", True),
+              ("src/eConEXG/iSensysS/transform.so", False),
+          ]:
+              with open(bin_path, "rb") as f:
+                  hdr = f.read(64)
+              e_machine = struct.unpack_from("<H", hdr, 18)[0]
+              e_flags = struct.unpack_from("<I", hdr, 48)[0]
+              assert e_machine == 258, f"{bin_path}: unexpected e_machine={e_machine}"
+              assert (e_flags & 0x40) == 0, f"{bin_path}: unexpected New-World e_flags=0x{e_flags:x}"
+              if need_interp:
+                  ph = subprocess.check_output(["readelf", "-l", bin_path], text=True)
+                  assert "/lib64/ld.so.1" in ph, f"{bin_path}: missing /lib64/ld.so.1 interpreter:\n{ph}"
+              syms = subprocess.check_output(["readelf", "-W", "-s", bin_path], text=True)
+              vers = sorted(
+                  {tuple(int(x) for x in v.split(".")) for v in re.findall(r"GLIBC_([0-9.]+)", syms)}
+              )
+              if vers:
+                  assert vers[-1] <= (2, 28), f"{bin_path}: GLIBC symbol {vers[-1]} exceeds 2.28"
+              print(f"ABI OK: {bin_path} e_flags=0x{e_flags:x} max_glibc={vers[-1] if vers else None}")
+          PY
+
+          SMOKE_DIR="$(mktemp -d)"
+          ./dist_out/eConEXG-Web/eConEXG-Web --no-browser --port 18999 --recordings-dir "${SMOKE_DIR}" --montages-dir "${SMOKE_DIR}/montages" --settings-file "${SMOKE_DIR}/settings.json" &
+          SERVER_PID=$!
+          (
+          "${VENV_PY}" - <<'PY'
+          import json, os, time, urllib.error, urllib.request
+
+          def api(path, method="GET", body=None):
+              data = json.dumps(body).encode() if body is not None else None
+              headers = {"Content-Type": "application/json"} if body is not None else {}
+              req = urllib.request.Request(f"http://127.0.0.1:18999{path}", data=data, headers=headers, method=method)
+              try:
+                  with urllib.request.urlopen(req, timeout=10) as r:
+                      assert r.status == 200
+                      return json.loads(r.read().decode())
+              except urllib.error.HTTPError as exc:
+                  err_body = exc.read().decode("utf-8", errors="replace")
+                  raise RuntimeError(f"HTTP {exc.code} on {method} {path}: {err_body}") from exc
+
+          for _ in range(90):
+              try:
+                  health = api("/api/health")
+                  assert health["status"] == "ok" and health["static_ready"] is True
+                  break
+              except Exception:
+                  time.sleep(0.5)
+          else:
+              raise RuntimeError("LoongArch64 Old-World server health check timed out")
+          cat = api("/api/devices/catalog")
+          assert {"mock", "irecorder", "ifocus", "dfocus", "econalpha", "isensyss", "isensysc"} <= {d["device_key"] for d in cat["devices"]}
+          with urllib.request.urlopen("http://127.0.0.1:18999/", timeout=5) as r:
+              assert '<div id="app">' in r.read().decode()
+          api("/api/session/connect", "POST", {"device_key": "mock", "target": "SIM-001", "fs": 500, "subtype": "Mock-8"})
+          api("/api/session/acquisition/start", "POST")
+          if os.environ.get("ECONEXG_ALLOW_NO_BDF", "0") != "1":
+              bdf_st = api("/api/session/bdf/start", "POST", {"filename": "smoke.bdf"})
+              assert bdf_st["bdf"]["active"] is True
+              time.sleep(1.2)
+              api("/api/session/bdf/stop", "POST")
+          else:
+              time.sleep(0.8)
+          api("/api/session/disconnect", "POST")
+          api("/api/system/shutdown", "POST")
+          PY
+          ) || { kill "${SERVER_PID}" 2>/dev/null || true; rm -rf "${SMOKE_DIR}"; exit 1; }
+          wait $SERVER_PID
+          rm -rf "${SMOKE_DIR}"
+          DOCKER_EOF
+
+      - name: Package Linux loongarch64 tarball, deb, and rpm
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y rpm
+          mkdir -p release_assets
+          tar -C dist_out -czf release_assets/eConEXG-Web-linux-loongarch64.tar.gz eConEXG-Web
+          python3 scripts/build_linux_packages.py \
+            --app econexg \
+            --arch loongarch64 \
+            --dist-dir dist_out/eConEXG-Web \
+            --out-dir release_assets \
+            --version "${GITHUB_REF_NAME}"
+          dpkg-deb --info release_assets/eConEXG-Web-linux-loongarch64.deb | grep -q "Architecture: loongarch64"
+          rpm -qip release_assets/eConEXG-Web-linux-loongarch64.rpm | grep -q "loongarch64"
+
+      - name: Upload Linux loongarch64 artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-linux-loongarch64
+          path: |
+            release_assets/eConEXG-Web-linux-loongarch64.tar.gz
+            release_assets/eConEXG-Web-linux-loongarch64.deb
+            release_assets/eConEXG-Web-linux-loongarch64.rpm
+
   build-kylin-loongarch64-bundle:
     name: Build Kylin V10 / Old-World LoongArch64 Bundle (Prebuilt Frontend)
     needs: build-frontend
@@ -649,7 +845,7 @@ jobs:
 
   release:
     name: Create GitHub Release
-    needs: [build-linux-amd64, build-linux-arm64, build-linux-loong64, build-kylin-loongarch64-bundle, build-windows-amd64]
+    needs: [build-linux-amd64, build-linux-arm64, build-linux-loong64, build-linux-loongarch64, build-kylin-loongarch64-bundle, build-windows-amd64]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-22.04
     steps:
@@ -679,6 +875,9 @@ jobs:
             artifacts/eConEXG-Web-linux-loong64.tar.gz
             artifacts/eConEXG-Web-linux-loong64.deb
             artifacts/eConEXG-Web-linux-loong64.rpm
+            artifacts/eConEXG-Web-linux-loongarch64.tar.gz
+            artifacts/eConEXG-Web-linux-loongarch64.deb
+            artifacts/eConEXG-Web-linux-loongarch64.rpm
             artifacts/eConEXG-Web-kylin-loongarch64-bundle.tar.gz
             artifacts/eConEXG-Web-windows-amd64.zip
             artifacts/SHA256SUMS.txt

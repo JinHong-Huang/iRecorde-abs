@@ -481,6 +481,206 @@ jobs:
             release_assets/TCIPA-Web-linux-loong64.deb
             release_assets/TCIPA-Web-linux-loong64.rpm
 
+  build-linux-loongarch64:
+    name: Build TCIPA Linux loongarch64 (LoongArch Old World - Kylin V10 / UOS 20 / Loongnix 20)
+    needs: build-frontend
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download built frontend static files
+        uses: actions/download-artifact@v4
+        with:
+          name: tcipa-frontend-dist
+          path: tcipa/tcipa_web/backend/static
+
+      - name: Set up Old-World QEMU binfmt for loongarch64
+        run: |
+          docker run --rm --privileged --entrypoint /bin/sh zhangguanzhang/qemu-user-static:9.2-loong64 -eu -c '
+            if [ ! -f /proc/sys/fs/binfmt_misc/register ]; then
+              mount binfmt_misc -t binfmt_misc /proc/sys/fs/binfmt_misc
+            fi
+            for f in /proc/sys/fs/binfmt_misc/*loong*; do
+              [ -f "$f" ] && echo -1 > "$f"
+            done
+            /usr/bin/qemu-loongarch64-static --version
+            printf "%s\n" ":qemu-loongarch64:M::\x7fELF\x02\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x02\x00\x02\x01:\xff\xff\xff\xff\xff\xff\xff\xfc\x00\xff\xff\xff\xff\xff\xff\xff\xfe\xff\xff\xff:/usr/bin/qemu-loongarch64-static:F" > /proc/sys/fs/binfmt_misc/register
+            cat /proc/sys/fs/binfmt_misc/qemu-loongarch64
+          '
+
+      - name: Build and smoke test Linux loongarch64 inside Loongnix 20 Old-World container
+        run: |
+          IMAGE="cr.loongnix.cn/library/python:3.10-slim-buster"
+          for attempt in 1 2 3; do
+            if docker pull --platform linux/loong64 "${IMAGE}"; then
+              break
+            fi
+            if [ "${attempt}" -eq 3 ]; then
+              exit 1
+            fi
+            sleep 10
+          done
+
+          docker run --rm -i --platform linux/loong64 \
+            -v "${GITHUB_WORKSPACE}:/work" \
+            -w /work \
+            -e HOST_UID="$(id -u)" \
+            -e HOST_GID="$(id -g)" \
+            "${IMAGE}" bash -euo pipefail -s <<'DOCKER_EOF'
+          export DEBIAN_FRONTEND=noninteractive
+          trap 'chown -R "${HOST_UID}:${HOST_GID}" /work/dist_out /work/build_out 2>/dev/null || true' EXIT
+          uname -m
+          dpkg --print-architecture
+          test "$(dpkg --print-architecture)" = "loongarch64"
+          test -e /lib64/ld.so.1
+          python3 --version
+
+          apt-get -o Acquire::Retries=5 -o Acquire::https::Timeout=60 update
+          apt-get -o Acquire::Retries=5 -o Acquire::https::Timeout=60 install -y --no-install-recommends \
+            gcc g++ make binutils file zlib1g-dev
+
+          python3 -m venv /tmp/loongarch-venv
+          VENV_PY=/tmp/loongarch-venv/bin/python
+          VENV_PIP=/tmp/loongarch-venv/bin/pip
+
+          "${VENV_PY}" -m pip install --retries 5 --timeout 60 --upgrade pip wheel setuptools
+
+          # Install precompiled Old-World (glibc 2.28 / ABI 1.0) loongarch64 numpy wheel from Loongnix PyPI
+          "${VENV_PIP}" install --retries 5 --timeout 60 \
+            --index-url https://pypi.loongnix.cn/loongson/pypi/+simple/ \
+            --only-binary :all: \
+            "numpy>=1.21.0,<2.0.0"
+          "${VENV_PY}" -c "import numpy; print('Loongnix numpy wheel OK:', numpy.__version__)"
+
+          "${VENV_PIP}" install --retries 5 --timeout 60 -r tcipa/tcipa_web/requirements-loongarch.txt
+
+          # Build PyInstaller bootloader natively for Old-World loongarch64
+          PYINSTALLER_COMPILE_BOOTLOADER=1 "${VENV_PIP}" install --retries 5 --timeout 60 --no-binary pyinstaller pyinstaller
+
+          "${VENV_PY}" -m PyInstaller --noconfirm --clean --distpath dist_out --workpath build_out tcipa/tcipa_web/packaging/tcipa_web.spec
+          cp tcipa/tcipa_web/packaging/install_udev_rules.sh dist_out/TCIPA-Web/
+          cp tcipa/tcipa_web/packaging/README_RELEASE.md dist_out/TCIPA-Web/
+          chmod +x dist_out/TCIPA-Web/TCIPA-Web dist_out/TCIPA-Web/install_udev_rules.sh
+          file dist_out/TCIPA-Web/TCIPA-Web
+
+          # Verify produced ELF uses Old-World ABI 1.0 (/lib64/ld.so.1, GLIBC <= 2.28)
+          "${VENV_PY}" - <<'PY'
+          import re, struct, subprocess
+          bin_path = "dist_out/TCIPA-Web/TCIPA-Web"
+          with open(bin_path, "rb") as f:
+              hdr = f.read(64)
+          e_machine = struct.unpack_from("<H", hdr, 18)[0]
+          e_flags = struct.unpack_from("<I", hdr, 48)[0]
+          assert e_machine == 258, f"{bin_path}: unexpected e_machine={e_machine}"
+          assert (e_flags & 0x40) == 0, f"{bin_path}: unexpected New-World e_flags=0x{e_flags:x}"
+          ph = subprocess.check_output(["readelf", "-l", bin_path], text=True)
+          assert "/lib64/ld.so.1" in ph, f"{bin_path}: missing /lib64/ld.so.1 interpreter:\n{ph}"
+          syms = subprocess.check_output(["readelf", "-W", "-s", bin_path], text=True)
+          vers = sorted(
+              {tuple(int(x) for x in v.split(".")) for v in re.findall(r"GLIBC_([0-9.]+)", syms)}
+          )
+          if vers:
+              assert vers[-1] <= (2, 28), f"{bin_path}: GLIBC symbol {vers[-1]} exceeds 2.28"
+          print(f"ABI OK: {bin_path} e_flags=0x{e_flags:x} max_glibc={vers[-1] if vers else None}")
+          PY
+
+          SMOKE_DIR="$(mktemp -d)"
+          export SMOKE_DIR
+          ./dist_out/TCIPA-Web/TCIPA-Web --no-browser --port 18998 --data-dir "${SMOKE_DIR}/data" --config-file "${SMOKE_DIR}/config.ini" &
+          SERVER_PID=$!
+          (
+          "${VENV_PY}" - <<'PY'
+          import json, os, pathlib, re, time, urllib.error, urllib.request
+
+          def api(path, method="GET", body=None):
+              data = json.dumps(body, ensure_ascii=False).encode("utf-8") if body is not None else None
+              headers = {"Content-Type": "application/json; charset=utf-8"} if body is not None else {}
+              req = urllib.request.Request(f"http://127.0.0.1:18998{path}", data=data, headers=headers, method=method)
+              try:
+                  with urllib.request.urlopen(req, timeout=10) as r:
+                      assert r.status == 200
+                      return json.loads(r.read().decode("utf-8"))
+              except urllib.error.HTTPError as exc:
+                  err_body = exc.read().decode("utf-8", errors="replace")
+                  raise RuntimeError(f"HTTP {exc.code} on {method} {path}: {err_body}") from exc
+
+          for _ in range(90):
+              try:
+                  health = api("/api/health")
+                  assert health["status"] == "ok"
+                  assert health["static_ready"] is True
+                  assert health["figure_dir_ready"] is True
+                  break
+              except Exception:
+                  time.sleep(0.5)
+          else:
+              raise RuntimeError("TCIPA loongarch64 Old-World server health check timed out")
+
+          with urllib.request.urlopen("http://127.0.0.1:18998/start", timeout=5) as r:
+              assert r.status == 200
+              html = r.read().decode("utf-8")
+              assert '<div id="app">' in html
+
+          asset_urls = re.findall(r'(?:src|href)="(/assets/[^"]+)"', html)
+          assert asset_urls, "Expected bundled JS/CSS URLs in index.html"
+          for asset_url in asset_urls + ["/assets/figures/rule.png", "/assets/figures/cauc-S0.png"]:
+              with urllib.request.urlopen(f"http://127.0.0.1:18998{asset_url}", timeout=5) as r:
+                  assert r.status == 200, asset_url
+
+          api("/api/session/start", "POST", {
+              "participant": {
+                  "identity_type": "学生证",
+                  "participant_id": "SMOKE01",
+                  "name": "SmokeTest",
+                  "age": 22,
+                  "gender": "男",
+                  "infection_history": "否",
+                  "vision": "正常",
+              }
+          })
+          api("/api/session/begin", "POST")
+          resp = api("/api/session/respond", "POST", {"decision": "I", "rt_seconds": 0.42})
+          assert resp["order"] == 1
+          summary = api("/api/session/complete", "POST")
+          assert summary["total_trials"] == 1
+
+          data_dir = pathlib.Path(os.environ["SMOKE_DIR"]) / "data"
+          assert list(data_dir.rglob("*.csv")), "Expected CSV output in data dir"
+          assert list(data_dir.rglob("*.json")), "Expected JSON output in data dir"
+
+          api("/api/system/shutdown", "POST")
+          PY
+          ) || { kill "${SERVER_PID}" 2>/dev/null || true; rm -rf "${SMOKE_DIR}"; exit 1; }
+          wait $SERVER_PID
+          rm -rf "${SMOKE_DIR}"
+          DOCKER_EOF
+
+      - name: Package Linux loongarch64 tarball, deb, and rpm
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y rpm
+          mkdir -p release_assets
+          tar -C dist_out -czf release_assets/TCIPA-Web-linux-loongarch64.tar.gz TCIPA-Web
+          python3 scripts/build_linux_packages.py \
+            --app tcipa \
+            --arch loongarch64 \
+            --dist-dir dist_out/TCIPA-Web \
+            --out-dir release_assets \
+            --version "${GITHUB_REF_NAME}"
+          dpkg-deb --info release_assets/TCIPA-Web-linux-loongarch64.deb | grep -q "Architecture: loongarch64"
+          rpm -qip release_assets/TCIPA-Web-linux-loongarch64.rpm | grep -q "loongarch64"
+
+      - name: Upload Linux loongarch64 artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: tcipa-release-linux-loongarch64
+          path: |
+            release_assets/TCIPA-Web-linux-loongarch64.tar.gz
+            release_assets/TCIPA-Web-linux-loongarch64.deb
+            release_assets/TCIPA-Web-linux-loongarch64.rpm
+
   build-kylin-loongarch64-bundle:
     name: Build TCIPA Kylin V10 / Old-World LoongArch64 Bundle (Prebuilt Frontend)
     needs: build-frontend
@@ -625,7 +825,7 @@ jobs:
 
   release:
     name: Create TCIPA Web GitHub Release
-    needs: [build-linux-amd64, build-linux-arm64, build-linux-loong64, build-kylin-loongarch64-bundle, build-windows-amd64]
+    needs: [build-linux-amd64, build-linux-arm64, build-linux-loong64, build-linux-loongarch64, build-kylin-loongarch64-bundle, build-windows-amd64]
     if: startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/tags/tcipa-v')
     runs-on: ubuntu-22.04
     steps:
@@ -655,6 +855,9 @@ jobs:
             artifacts/TCIPA-Web-linux-loong64.tar.gz
             artifacts/TCIPA-Web-linux-loong64.deb
             artifacts/TCIPA-Web-linux-loong64.rpm
+            artifacts/TCIPA-Web-linux-loongarch64.tar.gz
+            artifacts/TCIPA-Web-linux-loongarch64.deb
+            artifacts/TCIPA-Web-linux-loongarch64.rpm
             artifacts/TCIPA-Web-kylin-loongarch64-bundle.tar.gz
             artifacts/TCIPA-Web-windows-amd64.zip
             artifacts/SHA256SUMS-TCIPA-Web.txt
