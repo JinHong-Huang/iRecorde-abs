@@ -43,23 +43,29 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install system build, USB, and RPM packaging tools
+      - name: Install system build, Python, USB, and RPM packaging tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y gcc libusb-1.0-0 libusb-1.0-0-dev rpm
+          sudo apt-get install -y gcc g++ libusb-1.0-0 libusb-1.0-0-dev rpm python3 python3-venv python3-dev python3-pip
 
       - name: Compile x86_64 iSensysS transform.so
         run: |
           gcc -O2 -shared -fPIC src/eConEXG/iSensysS/transform.c -o src/eConEXG/iSensysS/transform.so
           file src/eConEXG/iSensysS/transform.so
 
-      - name: Setup Python 3.11
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
+      - name: Setup Ubuntu system Python virtualenv (with native AF_BLUETOOTH)
+        run: |
+          # Note: actions/setup-python prebuilt Linux binaries omit libbluetooth-dev headers
+          # (no socket.AF_BLUETOOTH). Ubuntu's system /usr/bin/python3 includes native RFCOMM support.
+          /usr/bin/python3 -m venv /tmp/econexg-build-venv
+          echo "/tmp/econexg-build-venv/bin" >> "$GITHUB_PATH"
+          /tmp/econexg-build-venv/bin/python --version
+          /tmp/econexg-build-venv/bin/python -c "import socket; assert hasattr(socket, 'AF_BLUETOOTH') and hasattr(socket, 'BTPROTO_RFCOMM'), 'System Python lacks AF_BLUETOOTH'; print('Bluetooth socket OK:', socket.AF_BLUETOOTH, socket.BTPROTO_RFCOMM)"
 
       - name: Install Python dependencies
         run: |
+          which python
+          python -c "import socket; assert hasattr(socket, 'AF_BLUETOOTH') and hasattr(socket, 'BTPROTO_RFCOMM')"
           python -m pip install --upgrade pip
           python -m pip install ".[bdf,lsl,usb,wifi]" -r web_app/backend/requirements.txt pyinstaller
 
@@ -72,6 +78,18 @@ jobs:
       - name: Bundle with PyInstaller
         run: |
           python -m PyInstaller --noconfirm --clean --distpath dist_out --workpath build_out web_app/packaging/econexg_web.spec
+          python - <<'PY'
+          import pathlib
+          internal = pathlib.Path("dist_out/eConEXG-Web/_internal")
+          candidates = [
+              p for p in internal.rglob("*.so*")
+              if p.is_file() and (p.name.startswith("libpython") or "_socket" in p.name)
+          ]
+          assert any(b"AF_BLUETOOTH" in p.read_bytes() for p in candidates), (
+              f"Bundled Python runtime lacks AF_BLUETOOTH symbol (checked {[str(p) for p in candidates]})"
+          )
+          print("Verified bundled Python runtime includes AF_BLUETOOTH.")
+          PY
           cp web_app/packaging/install_udev_rules.sh dist_out/eConEXG-Web/
           cp web_app/packaging/README_RELEASE.md dist_out/eConEXG-Web/
           chmod +x dist_out/eConEXG-Web/eConEXG-Web dist_out/eConEXG-Web/install_udev_rules.sh
@@ -216,6 +234,7 @@ jobs:
             echo "Warning: optional pylsl/liblsl unavailable on arm64; removing unusable pylsl and continuing without LSL."
             python3 -m pip uninstall -y pylsl || true
           fi
+          python3 -c "import socket; assert hasattr(socket, 'AF_BLUETOOTH') and hasattr(socket, 'BTPROTO_RFCOMM'), 'arm64 Python lacks AF_BLUETOOTH'; print('arm64 Bluetooth socket OK:', socket.AF_BLUETOOTH, socket.BTPROTO_RFCOMM)"
           python3 -c "import pyedflib, pyedflib._extensions._pyedflib as ext; from eConEXG.utils.bdfWrapper import bdfSaverIRecorder; print('pyedflib OK:', pyedflib.__version__, ext.__file__)"
 
           python3 -m PyInstaller --noconfirm --clean --distpath dist_out --workpath build_out web_app/packaging/econexg_web.spec
@@ -359,6 +378,8 @@ jobs:
             echo "Warning: pyEDFlib failed on loong64; continuing with ECONEXG_ALLOW_NO_BDF=1"
             export ECONEXG_ALLOW_NO_BDF=1
           fi
+
+          "${VENV_PY}" -c "import socket; assert hasattr(socket, 'AF_BLUETOOTH') and hasattr(socket, 'BTPROTO_RFCOMM'), 'loong64 Python lacks AF_BLUETOOTH'; print('loong64 Bluetooth socket OK:', socket.AF_BLUETOOTH, socket.BTPROTO_RFCOMM)"
 
           # Build PyInstaller bootloader natively for loong64 (let pip resolve PyInstaller's pure-Python build backend e.g. hatchling)
           PYINSTALLER_COMPILE_BOOTLOADER=1 "${VENV_PIP}" install --no-binary pyinstaller pyinstaller
@@ -559,6 +580,15 @@ jobs:
             echo "Warning: pyEDFlib failed on loongarch64; continuing with ECONEXG_ALLOW_NO_BDF=1"
             export ECONEXG_ALLOW_NO_BDF=1
           fi
+
+          "${VENV_PY}" - <<'PY'
+          import socket
+          from eConEXG.iRecorder.physical_interface.device_socket import _pack_linux_sockaddr_rc
+          sa = _pack_linux_sockaddr_rc("AA:BB:CC:DD:EE:FF", 1)
+          assert bytes(sa.rc_bdaddr) == bytes([0xFF, 0xEE, 0xDD, 0xCC, 0xBB, 0xAA])
+          mode = "native socket.AF_BLUETOOTH" if hasattr(socket, "AF_BLUETOOTH") else "ctypes Linux RFCOMM fallback"
+          print(f"loongarch64 Bluetooth RFCOMM ready ({mode})")
+          PY
 
           # Build PyInstaller bootloader natively for Old-World loongarch64
           PYINSTALLER_COMPILE_BOOTLOADER=1 "${VENV_PIP}" install --retries 5 --timeout 60 --no-binary pyinstaller pyinstaller

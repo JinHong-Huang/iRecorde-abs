@@ -45,6 +45,11 @@ from eConEXG.iRecorder.physical_interface.bt_macos_bridge import (  # noqa: E402
     to_iobluetooth_addr,
 )
 from eConEXG.iRecorder.physical_interface.device_socket import (  # noqa: E402
+    _LINUX_AF_BLUETOOTH,
+    _LINUX_BTPROTO_RFCOMM,
+    _LinuxSockAddrRC,
+    _pack_linux_sockaddr_rc,
+    bluetooth_linux_ctypes_rfcomm_socket,
     bluetooth_macos_rfcomm_socket,
     bluetooth_serial_socket,
     bluetooth_socket,
@@ -408,3 +413,249 @@ def test_bluetooth_macos_rfcomm_socket_sigabrt_message(
         bluetooth_macos_rfcomm_socket(
             {"sock": ("CC:78:AB:2C:6B:06", 0), "_length": 4}
         )
+
+
+def test_pack_linux_sockaddr_rc_layout_and_validation() -> None:
+    import ctypes
+
+    sa = _pack_linux_sockaddr_rc("aa-bb-cc-dd-ee-01", 4)
+    assert sa.rc_family == _LINUX_AF_BLUETOOTH
+    assert bytes(sa.rc_bdaddr) == bytes([0x01, 0xEE, 0xDD, 0xCC, 0xBB, 0xAA])
+    assert sa.rc_channel == 4
+    assert ctypes.sizeof(sa) == 10
+
+    with pytest.raises(ValueError, match="MAC"):
+        _pack_linux_sockaddr_rc("AA:BB:CC", 1)
+    with pytest.raises(ValueError, match="MAC"):
+        _pack_linux_sockaddr_rc("ZZ:BB:CC:DD:EE:FF", 1)
+    with pytest.raises(ValueError, match="channel"):
+        _pack_linux_sockaddr_rc("AA:BB:CC:DD:EE:FF", 0)
+    with pytest.raises(ValueError, match="channel"):
+        _pack_linux_sockaddr_rc("AA:BB:CC:DD:EE:FF", 31)
+
+
+def test_bluetooth_linux_ctypes_rfcomm_socket_io_and_einprogress(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import ctypes
+    import errno
+    import os
+    import socket
+
+    device_socket_mod = importlib.import_module(
+        "eConEXG.iRecorder.physical_interface.device_socket"
+    )
+    monkeypatch.setattr(device_socket_mod.time, "sleep", lambda _s: None)
+
+    client_sock, peer_sock = socket.socketpair()
+    client_fd = client_sock.detach()
+    recorded: dict[str, object] = {"shutdown": []}
+
+    class _FakeLibc:
+        def socket(self, family: int, sock_type: int, proto: int) -> int:
+            recorded["socket"] = (family, sock_type, proto)
+            return client_fd
+
+        def connect(self, fd: int, addr_ptr, addr_len: int) -> int:
+            sa = ctypes.cast(addr_ptr, ctypes.POINTER(_LinuxSockAddrRC)).contents
+            recorded["connect"] = (
+                fd,
+                sa.rc_family,
+                bytes(sa.rc_bdaddr),
+                sa.rc_channel,
+                addr_len,
+            )
+            ctypes.set_errno(errno.EINPROGRESS)
+            return -1
+
+        def getsockopt(self, fd: int, level: int, optname: int, optval_ptr, _optlen_ptr) -> int:
+            recorded["getsockopt"] = (fd, level, optname)
+            ctypes.cast(optval_ptr, ctypes.POINTER(ctypes.c_int)).contents.value = 0
+            return 0
+
+        def shutdown(self, fd: int, how: int) -> int:
+            recorded["shutdown"].append((fd, how))  # type: ignore[union-attr]
+            return 0
+
+    try:
+        bt_sock = bluetooth_linux_ctypes_rfcomm_socket(
+            {"sock": ("AA:BB:CC:DD:EE:01", 4), "_length": 4},
+            libc=_FakeLibc(),
+            connect_timeout=2.0,
+            io_timeout=2.0,
+        )
+        assert recorded["socket"] == (
+            _LINUX_AF_BLUETOOTH,
+            socket.SOCK_STREAM,
+            _LINUX_BTPROTO_RFCOMM,
+        )
+        assert recorded["connect"] == (
+            client_fd,
+            _LINUX_AF_BLUETOOTH,
+            bytes([0x01, 0xEE, 0xDD, 0xCC, 0xBB, 0xAA]),
+            4,
+            10,
+        )
+        assert recorded["getsockopt"] == (client_fd, socket.SOL_SOCKET, socket.SO_ERROR)
+
+        peer_sock.sendall(bytes([92]))
+        assert bt_sock.send_heartbeat() == 92
+        assert peer_sock.recv(1) == b"B"
+
+        bt_sock.start_data()
+        bt_sock.start_impe()
+        bt_sock.stop_recv()
+        assert peer_sock.recv(3) == b"WZR"
+
+        peer_sock.sendall(b"\xbb\xaa\x01\x02")
+        assert bt_sock.recv_socket(4) == b"\xbb\xaa\x01\x02"
+
+        bt_sock.close_socket()
+        # Idempotent close
+        bt_sock.close_socket()
+        assert len(recorded["shutdown"]) == 1  # type: ignore[arg-type]
+        with pytest.raises(OSError):
+            os.fstat(client_fd)
+    finally:
+        peer_sock.close()
+
+
+def test_bluetooth_linux_ctypes_rfcomm_connect_error_closes_fd(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import ctypes
+    import errno
+    import os
+    import socket
+
+    device_socket_mod = importlib.import_module(
+        "eConEXG.iRecorder.physical_interface.device_socket"
+    )
+    monkeypatch.setattr(device_socket_mod.time, "sleep", lambda _s: None)
+
+    client_sock, peer_sock = socket.socketpair()
+    client_fd = client_sock.detach()
+
+    class _FailConnectLibc:
+        def socket(self, _family: int, _sock_type: int, _proto: int) -> int:
+            return client_fd
+
+        def connect(self, _fd: int, _addr_ptr, _addr_len: int) -> int:
+            ctypes.set_errno(errno.EINPROGRESS)
+            return -1
+
+        def getsockopt(self, _fd: int, _level: int, _optname: int, optval_ptr, _optlen_ptr) -> int:
+            ctypes.cast(optval_ptr, ctypes.POINTER(ctypes.c_int)).contents.value = (
+                errno.EHOSTDOWN
+            )
+            return 0
+
+    try:
+        with pytest.raises(OSError) as exc_info:
+            bluetooth_linux_ctypes_rfcomm_socket(
+                {"sock": ("AA:BB:CC:DD:EE:01", 1), "_length": 4},
+                libc=_FailConnectLibc(),
+                connect_timeout=2.0,
+            )
+        assert exc_info.value.errno == errno.EHOSTDOWN
+        # Ensure failed connect closed the fd instead of leaking it
+        with pytest.raises(OSError):
+            os.fstat(client_fd)
+    finally:
+        peer_sock.close()
+
+
+def test_bluetooth_socket_falls_back_to_linux_ctypes_when_af_bluetooth_missing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import socket
+
+    device_socket_mod = importlib.import_module(
+        "eConEXG.iRecorder.physical_interface.device_socket"
+    )
+    monkeypatch.setattr(device_socket_mod.platform, "system", lambda: "Linux")
+    monkeypatch.delattr(socket, "AF_BLUETOOTH", raising=False)
+    monkeypatch.delattr(socket, "BTPROTO_RFCOMM", raising=False)
+
+    created: list[dict] = []
+
+    class _FakeCtypesSock:
+        def __init__(self, sock_args: dict) -> None:
+            created.append(sock_args)
+            self.closed = False
+
+        def send_heartbeat(self) -> int:
+            return 77
+
+        def start_data(self) -> None:
+            pass
+
+        def close_socket(self) -> None:
+            self.closed = True
+
+    monkeypatch.setattr(
+        device_socket_mod,
+        "bluetooth_linux_ctypes_rfcomm_socket",
+        _FakeCtypesSock,
+    )
+
+    sock = bluetooth_socket({"sock": ("AA:BB:CC:DD:EE:01", 1), "_length": 10})
+    assert created == [{"sock": ("AA:BB:CC:DD:EE:01", 1), "_length": 10}]
+    assert sock.send_heartbeat() == 77
+    sock.close_socket()
+
+
+def test_bluetooth_socket_uses_native_af_bluetooth_when_available(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import socket
+
+    device_socket_mod = importlib.import_module(
+        "eConEXG.iRecorder.physical_interface.device_socket"
+    )
+    monkeypatch.setattr(device_socket_mod.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(device_socket_mod.time, "sleep", lambda _s: None)
+    monkeypatch.setattr(socket, "AF_BLUETOOTH", 31, raising=False)
+    monkeypatch.setattr(socket, "BTPROTO_RFCOMM", 3, raising=False)
+
+    calls: list[tuple] = []
+
+    class _FakeNativeSock:
+        def __init__(self, family: int, sock_type: int, proto: int) -> None:
+            calls.append(("init", family, sock_type, proto))
+            self.closed = False
+
+        def connect(self, addr: tuple[str, int]) -> None:
+            calls.append(("connect", addr))
+
+        def settimeout(self, t: float) -> None:
+            calls.append(("settimeout", t))
+
+        def send(self, data: bytes) -> int:
+            calls.append(("send", data))
+            return len(data)
+
+        def recv(self, size: int) -> bytes:
+            calls.append(("recv", size))
+            return bytes([88])
+
+        def shutdown(self, how: int) -> None:
+            calls.append(("shutdown", how))
+            raise OSError(107, "Transport endpoint is not connected")
+
+        def close(self) -> None:
+            self.closed = True
+            calls.append(("close",))
+
+    monkeypatch.setattr(socket, "socket", _FakeNativeSock)
+
+    sock = bluetooth_socket({"sock": ("AA:BB:CC:DD:EE:01", 2), "_length": 10})
+    assert sock.send_heartbeat() == 88
+    sock.close_socket()
+    # Second close should be a no-op
+    sock.close_socket()
+
+    assert calls[0] == ("init", 31, socket.SOCK_STREAM, 3)
+    assert ("connect", ("AA:BB:CC:DD:EE:01", 2)) in calls
+    assert ("send", b"B") in calls
+    assert calls.count(("close",)) == 1

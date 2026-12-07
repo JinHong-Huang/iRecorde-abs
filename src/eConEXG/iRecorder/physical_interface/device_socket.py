@@ -1,4 +1,6 @@
 from __future__ import annotations
+import ctypes
+import errno
 import os
 import platform
 import select
@@ -8,6 +10,67 @@ import sys
 import time
 from pathlib import Path
 from typing import Optional
+
+_LINUX_AF_BLUETOOTH = 31
+_LINUX_BTPROTO_RFCOMM = 3
+_linux_libc_cache: Optional[ctypes.CDLL] = None
+
+
+class _LinuxSockAddrRC(ctypes.Structure):
+    """Linux BlueZ `struct sockaddr_rc` layout (`<bluetooth/rfcomm.h>`)."""
+
+    _fields_ = [
+        ("rc_family", ctypes.c_ushort),
+        ("rc_bdaddr", ctypes.c_ubyte * 6),
+        ("rc_channel", ctypes.c_ubyte),
+    ]
+
+
+def _pack_linux_sockaddr_rc(mac: str, channel: int) -> _LinuxSockAddrRC:
+    """Pack a MAC address and RFCOMM channel into Linux `struct sockaddr_rc`."""
+    cleaned = mac.strip().replace("-", ":").upper()
+    parts = cleaned.split(":")
+    if len(parts) != 6:
+        raise ValueError(f"Invalid Bluetooth MAC address: {mac!r}")
+    try:
+        octets = [int(part, 16) for part in parts]
+    except ValueError as exc:
+        raise ValueError(f"Invalid Bluetooth MAC address: {mac!r}") from exc
+    if any(not (0 <= b <= 255) for b in octets):
+        raise ValueError(f"Invalid Bluetooth MAC address: {mac!r}")
+    ch = int(channel)
+    if not (1 <= ch <= 30):
+        raise ValueError(f"Invalid RFCOMM channel {channel!r}; expected 1..30.")
+
+    addr = _LinuxSockAddrRC()
+    addr.rc_family = _LINUX_AF_BLUETOOTH
+    # BlueZ bdaddr_t stores octets in reversed byte order (same as str2ba / CPython setbdaddr)
+    addr.rc_bdaddr = (ctypes.c_ubyte * 6)(*reversed(octets))
+    addr.rc_channel = ch
+    return addr
+
+
+def _load_linux_libc() -> ctypes.CDLL:
+    global _linux_libc_cache
+    if _linux_libc_cache is not None:
+        return _linux_libc_cache
+    libc = ctypes.CDLL(None, use_errno=True)
+    libc.socket.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_int]
+    libc.socket.restype = ctypes.c_int
+    libc.connect.argtypes = [ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32]
+    libc.connect.restype = ctypes.c_int
+    libc.shutdown.argtypes = [ctypes.c_int, ctypes.c_int]
+    libc.shutdown.restype = ctypes.c_int
+    libc.getsockopt.argtypes = [
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_uint32),
+    ]
+    libc.getsockopt.restype = ctypes.c_int
+    _linux_libc_cache = libc
+    return libc
 
 
 class wifi_socket:
@@ -391,9 +454,207 @@ class bluetooth_macos_rfcomm_socket:
         pass
 
 
+class bluetooth_linux_ctypes_rfcomm_socket:
+    """Linux AF_BLUETOOTH RFCOMM transport via libc syscalls.
+
+    Used as a fallback when Python's stdlib `_socket` module was compiled
+    without `<bluetooth/bluetooth.h>` (e.g. standalone/CI/conda Python builds).
+    """
+
+    def __init__(
+        self,
+        sock_args,
+        *,
+        connect_timeout: float = 15.0,
+        io_timeout: float = 5.0,
+        libc=None,
+    ) -> None:
+        import socket as _socket
+
+        self.delay = 0.2
+        self._io_timeout = float(io_timeout)
+        self.__sock_args = sock_args
+        self.length = sock_args["_length"] * 10
+        self._libc = libc if libc is not None else _load_linux_libc()
+        self.__fd: Optional[int] = None
+
+        sock_target = sock_args["sock"]
+        if not isinstance(sock_target, (tuple, list)) or len(sock_target) < 2:
+            raise ValueError(
+                f"Expected (mac, channel) tuple for Linux RFCOMM socket, got {sock_target!r}."
+            )
+        addr = _pack_linux_sockaddr_rc(str(sock_target[0]), int(sock_target[1]))
+
+        ctypes.set_errno(0)
+        fd = int(
+            self._libc.socket(
+                _LINUX_AF_BLUETOOTH,
+                int(_socket.SOCK_STREAM),
+                _LINUX_BTPROTO_RFCOMM,
+            )
+        )
+        if fd < 0:
+            err = ctypes.get_errno()
+            raise OSError(
+                err, os.strerror(err) if err else "socket(AF_BLUETOOTH) failed"
+            )
+
+        try:
+            os.set_blocking(fd, False)
+            ctypes.set_errno(0)
+            rc = int(self._libc.connect(fd, ctypes.byref(addr), ctypes.sizeof(addr)))
+            if rc != 0:
+                err = ctypes.get_errno()
+                if err in (errno.EINPROGRESS, errno.EINTR):
+                    self._wait_connect(fd, float(connect_timeout))
+                else:
+                    raise OSError(
+                        err,
+                        os.strerror(err) if err else "Bluetooth RFCOMM connect failed",
+                    )
+            self.__fd = fd
+        except Exception:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+            raise
+
+        time.sleep(self.delay)
+
+    def _wait_connect(self, fd: int, timeout: float) -> None:
+        import socket as _socket
+
+        deadline = time.monotonic() + max(timeout, 0.0)
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise _socket.timeout("Bluetooth RFCOMM connect timed out.")
+            try:
+                _, writable, _ = select.select([], [fd], [], remaining)
+            except InterruptedError:
+                continue
+            if not writable:
+                raise _socket.timeout("Bluetooth RFCOMM connect timed out.")
+            so_err = ctypes.c_int(0)
+            optlen = ctypes.c_uint32(ctypes.sizeof(so_err))
+            ctypes.set_errno(0)
+            rc = int(
+                self._libc.getsockopt(
+                    fd,
+                    int(_socket.SOL_SOCKET),
+                    int(_socket.SO_ERROR),
+                    ctypes.byref(so_err),
+                    ctypes.byref(optlen),
+                )
+            )
+            if rc != 0:
+                err = ctypes.get_errno()
+                raise OSError(
+                    err, os.strerror(err) if err else "getsockopt(SO_ERROR) failed"
+                )
+            if so_err.value != 0:
+                raise OSError(so_err.value, os.strerror(so_err.value))
+            return
+
+    def _send_all(self, data: bytes) -> None:
+        import socket as _socket
+
+        fd = self.__fd
+        if fd is None:
+            raise ConnectionError("Bluetooth RFCOMM socket is closed.")
+        view = memoryview(data)
+        sent = 0
+        deadline = time.monotonic() + self._io_timeout
+        while sent < len(view):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise _socket.timeout("timed out")
+            try:
+                _, writable, _ = select.select([], [fd], [], remaining)
+            except InterruptedError:
+                continue
+            if not writable:
+                raise _socket.timeout("timed out")
+            try:
+                n = os.write(fd, view[sent:])
+            except (BlockingIOError, InterruptedError):
+                continue
+            if n <= 0:
+                raise ConnectionError("Bluetooth RFCOMM write failed.")
+            sent += n
+
+    def close_socket(self) -> None:
+        import socket as _socket
+
+        fd = self.__fd
+        self.__fd = None
+        if fd is None:
+            return
+        try:
+            try:
+                self._libc.shutdown(fd, int(getattr(_socket, "SHUT_RDWR", 2)))
+            except Exception:
+                pass
+        finally:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        time.sleep(self.delay)
+
+    def start_impe(self) -> None:
+        self._send_all(b"Z")
+        time.sleep(self.delay)
+
+    def start_data(self) -> None:
+        self._send_all(b"W")
+        time.sleep(self.delay)
+
+    def recv_socket(self, buffersize: Optional[int] = None) -> bytes:
+        import socket as _socket
+
+        if buffersize is None:
+            buffersize = self.length
+        fd = self.__fd
+        if fd is None:
+            return b""
+        deadline = time.monotonic() + self._io_timeout
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise _socket.timeout("timed out")
+            try:
+                readable, _, _ = select.select([fd], [], [], remaining)
+            except InterruptedError:
+                continue
+            if not readable:
+                raise _socket.timeout("timed out")
+            try:
+                return os.read(fd, max(int(buffersize), 1))
+            except (BlockingIOError, InterruptedError):
+                continue
+
+    def stop_recv(self) -> None:
+        self._send_all(b"R")
+        time.sleep(self.delay)
+
+    def send_heartbeat(self) -> int:
+        self._send_all(b"B")
+        time.sleep(self.delay)
+        raw = self.recv_socket(1)
+        if not raw:
+            raise ConnectionError("Device not ready or connection closed.")
+        return int.from_bytes(raw, byteorder="big")
+
+    def set_fs(self, fs) -> None:
+        pass
+
+
 class bluetooth_socket:
     def __init__(self, sock_args) -> None:
         self.__serial_delegate = None
+        self.__socket = None
         if isinstance(sock_args.get("sock"), str):
             self.__serial_delegate = bluetooth_serial_socket(sock_args)
             return
@@ -401,26 +662,49 @@ class bluetooth_socket:
             self.__serial_delegate = bluetooth_macos_rfcomm_socket(sock_args)
             return
 
-        from socket import AF_BLUETOOTH, socket, SOCK_STREAM, BTPROTO_RFCOMM
+        import socket as _socket
+
+        af_bt = getattr(_socket, "AF_BLUETOOTH", None)
+        btproto_rfcomm = getattr(_socket, "BTPROTO_RFCOMM", None)
+        if af_bt is None or btproto_rfcomm is None:
+            if platform.system() == "Linux":
+                self.__serial_delegate = bluetooth_linux_ctypes_rfcomm_socket(sock_args)
+                return
+            raise RuntimeError(
+                "Current Python runtime was built without socket.AF_BLUETOOTH / BTPROTO_RFCOMM support."
+            )
 
         self.delay = 0.2
         self.__sock_args = sock_args
         self.length = sock_args["_length"] * 10
-        self.__socket = socket(AF_BLUETOOTH, SOCK_STREAM, BTPROTO_RFCOMM)
-        self.__socket.connect(self.__sock_args["sock"])
-        self.__socket.settimeout(5)
+        sock = _socket.socket(af_bt, _socket.SOCK_STREAM, btproto_rfcomm)
+        try:
+            sock.connect(self.__sock_args["sock"])
+            sock.settimeout(5)
+        except Exception:
+            try:
+                sock.close()
+            except Exception:
+                pass
+            raise
+        self.__socket = sock
         time.sleep(self.delay)
 
     def close_socket(self):
         if self.__serial_delegate is not None:
             self.__serial_delegate.close_socket()
             return
+        if self.__socket is None:
+            return
         try:
-            self.__socket.shutdown(2)
+            try:
+                self.__socket.shutdown(2)
+            except OSError:
+                pass
         finally:
             self.__socket.close()
+            self.__socket = None
         time.sleep(self.delay)
-        self.__socket = None
 
     def start_impe(self):
         if self.__serial_delegate is not None:
@@ -455,7 +739,10 @@ class bluetooth_socket:
             return self.__serial_delegate.send_heartbeat()
         self.__socket.send(b"B")
         time.sleep(self.delay)
-        bettery = int.from_bytes(self.recv_socket(1), byteorder="big")
+        raw = self.recv_socket(1)
+        if not raw:
+            raise ConnectionError("Device not ready or connection closed.")
+        bettery = int.from_bytes(raw, byteorder="big")
         return bettery
 
     def set_fs(self, fs):
