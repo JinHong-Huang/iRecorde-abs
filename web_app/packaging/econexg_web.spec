@@ -17,6 +17,31 @@ LAUNCHER = REPO_ROOT / "web_app" / "backend" / "launcher.py"
 CURR_OS = platform.system()
 PY_TAG = f"cp{sys.version_info.major}{sys.version_info.minor}"
 
+# Work around CPython <3.10.15 (gh-114257) bug on Linux where ctypes.util._findLib_gcc()
+# can pass a non-existent path (e.g. b'liblibusb-1.0.a') to _is_elf(), causing
+# pyinstaller-hooks-contrib's hook-usb.py to crash with FileNotFoundError.
+if CURR_OS == "Linux":
+    if hasattr(ctypes.util, "_is_elf"):
+        _orig_is_elf = ctypes.util._is_elf
+
+        def _safe_is_elf(filename):
+            try:
+                return _orig_is_elf(filename)
+            except OSError:
+                return False
+
+        ctypes.util._is_elf = _safe_is_elf
+
+    _orig_find_library = ctypes.util.find_library
+
+    def _safe_find_library(name):
+        try:
+            return _orig_find_library(name)
+        except OSError:
+            return None
+
+    ctypes.util.find_library = _safe_find_library
+
 try:
     import pylsl  # noqa: F401
 
