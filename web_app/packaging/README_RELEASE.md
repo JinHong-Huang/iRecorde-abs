@@ -9,7 +9,7 @@
 2. 程序会自动寻找空闲端口并打开默认浏览器访问控制台。
 3. 使用完毕后可点击页面右上角 **「退出软件」** 安全关闭服务并释放串口/USB 设备。
 
-### Linux (amd64 / arm64, Ubuntu 22.04+ / Debian 12+ / Fedora / Rocky / openEuler / Kylin)
+### Linux (amd64 / arm64, Ubuntu 20.04+ / Debian 11+ / Fedora / Rocky / openEuler / Kylin)
 - **方式一：系统安装包（推荐，自动配置命令行入口、桌面图标与 udev 串口/USB 权限）**
   - **Debian / Ubuntu / UOS / 麒麟（`.deb`）**：
     ```bash

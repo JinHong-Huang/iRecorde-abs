@@ -37,22 +37,12 @@ jobs:
           retention-days: 1
 
   build-linux-amd64:
-    name: Build TCIPA Linux amd64 (Ubuntu 22.04+ / Debian 12+)
+    name: Build TCIPA Linux amd64 (Ubuntu 20.04+ / Debian 11+)
     needs: build-frontend
     runs-on: ubuntu-22.04
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
-
-      - name: Setup Python 3.11
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
-
-      - name: Install Python dependencies
-        run: |
-          python -m pip install --upgrade pip
-          python -m pip install -r tcipa/tcipa_web/requirements.txt pyinstaller
 
       - name: Download built frontend static files
         uses: actions/download-artifact@v4
@@ -60,21 +50,60 @@ jobs:
           name: tcipa-frontend-dist
           path: tcipa/tcipa_web/backend/static
 
-      - name: Bundle with PyInstaller
+      - name: Build and smoke test Linux amd64 inside Ubuntu 20.04 container
         run: |
-          python -m PyInstaller --noconfirm --clean --distpath dist_out --workpath build_out tcipa/tcipa_web/packaging/tcipa_web.spec
+          docker run --rm -i --platform linux/amd64 \
+            -v "${GITHUB_WORKSPACE}:/work" \
+            -w /work \
+            -e HOST_UID="$(id -u)" \
+            -e HOST_GID="$(id -g)" \
+            ubuntu:20.04 bash -euo pipefail -s <<'DOCKER_EOF'
+          export DEBIAN_FRONTEND=noninteractive
+          trap 'chown -R "${HOST_UID}:${HOST_GID}" /work/dist_out /work/build_out 2>/dev/null || true' EXIT
+          apt-get update
+          apt-get install -y ca-certificates binutils gcc python3.9 python3.9-dev python3.9-venv
+
+          /usr/bin/python3.9 -m venv /tmp/tcipa-build-venv
+          VENV_PY="/tmp/tcipa-build-venv/bin/python"
+          "${VENV_PY}" --version
+
+          "${VENV_PY}" -m pip install --upgrade pip
+          "${VENV_PY}" -m pip install -r tcipa/tcipa_web/requirements.txt pyinstaller
+
+          "${VENV_PY}" -m PyInstaller --noconfirm --clean --distpath dist_out --workpath build_out tcipa/tcipa_web/packaging/tcipa_web.spec
+          "${VENV_PY}" - <<'PY'
+          import pathlib, re, subprocess
+          # Verify all produced ELF binaries only require GLIBC <= 2.31 (Ubuntu 20.04+ / Debian 11+)
+          internal = pathlib.Path("dist_out/TCIPA-Web/_internal")
+          max_seen = (0, 0)
+          elf_count = 0
+          for p in [pathlib.Path("dist_out/TCIPA-Web/TCIPA-Web"), *internal.rglob("*")]:
+              if not p.is_file() or p.is_symlink():
+                  continue
+              with p.open("rb") as f:
+                  if f.read(4) != b"\x7fELF":
+                      continue
+              elf_count += 1
+              syms = subprocess.check_output(["readelf", "-W", "--dyn-syms", str(p)], text=True, stderr=subprocess.DEVNULL)
+              vers = sorted(
+                  {tuple(int(x) for x in v.split(".")) for v in re.findall(r"GLIBC_([0-9]+(?:\.[0-9]+)*)", syms)}
+              )
+              if vers:
+                  assert vers[-1] <= (2, 31), f"{p}: GLIBC symbol {vers[-1]} exceeds 2.31"
+                  if vers[-1] > max_seen:
+                      max_seen = vers[-1]
+          print(f"GLIBC ABI OK across {elf_count} ELF files (max_glibc={max_seen})")
+          PY
           cp tcipa/tcipa_web/packaging/install_udev_rules.sh dist_out/TCIPA-Web/
           cp tcipa/tcipa_web/packaging/README_RELEASE.md dist_out/TCIPA-Web/
           chmod +x dist_out/TCIPA-Web/TCIPA-Web dist_out/TCIPA-Web/install_udev_rules.sh
 
-      - name: Smoke test Linux amd64 executable
-        run: |
           SMOKE_DIR="$(mktemp -d)"
           export SMOKE_DIR
           ./dist_out/TCIPA-Web/TCIPA-Web --no-browser --port 18998 --data-dir "${SMOKE_DIR}/data" --config-file "${SMOKE_DIR}/config.ini" &
           SERVER_PID=$!
-          trap 'kill "${SERVER_PID}" 2>/dev/null || true; rm -rf "${SMOKE_DIR}"' EXIT
-          python - <<'PY'
+          (
+          "${VENV_PY}" - <<'PY'
           import json, os, pathlib, re, time, urllib.error, urllib.request
 
           def api(path, method="GET", body=None):
@@ -135,8 +164,10 @@ jobs:
 
           api("/api/system/shutdown", "POST")
           PY
+          ) || { kill "${SERVER_PID}" 2>/dev/null || true; rm -rf "${SMOKE_DIR}"; exit 1; }
           wait $SERVER_PID
           rm -rf "${SMOKE_DIR}"
+          DOCKER_EOF
 
       - name: Package Linux amd64 tarball, deb, and rpm
         run: |
@@ -144,7 +175,7 @@ jobs:
           sudo apt-get install -y rpm
           mkdir -p release_assets
           tar -C dist_out -czf release_assets/TCIPA-Web-linux-amd64.tar.gz TCIPA-Web
-          python scripts/build_linux_packages.py \
+          python3 scripts/build_linux_packages.py \
             --app tcipa \
             --arch amd64 \
             --dist-dir dist_out/TCIPA-Web \
@@ -161,7 +192,7 @@ jobs:
           /usr/bin/tcipa-web --no-browser --port 18997 &
           DEB_PID=$!
           trap 'kill "${DEB_PID}" 2>/dev/null || true; sudo dpkg -r tcipa-web || true' EXIT
-          python - <<'PY'
+          python3 - <<'PY'
           import json, time, urllib.request
           for _ in range(40):
               try:
@@ -192,7 +223,7 @@ jobs:
             release_assets/TCIPA-Web-linux-amd64.rpm
 
   build-linux-arm64:
-    name: Build TCIPA Linux arm64 (Ubuntu 22.04+ / Debian 12+)
+    name: Build TCIPA Linux arm64 (Ubuntu 20.04+ / Debian 11+)
     needs: build-frontend
     runs-on: ubuntu-22.04
     steps:
@@ -210,23 +241,50 @@ jobs:
         with:
           platforms: arm64
 
-      - name: Build and smoke test Linux arm64 inside Ubuntu 22.04 arm64 container
+      - name: Build and smoke test Linux arm64 inside Ubuntu 20.04 arm64 container
         run: |
           docker run --rm -i --platform linux/arm64 \
             -v "${GITHUB_WORKSPACE}:/work" \
             -w /work \
             -e HOST_UID="$(id -u)" \
             -e HOST_GID="$(id -g)" \
-            ubuntu:22.04 bash -euo pipefail -s <<'DOCKER_EOF'
+            ubuntu:20.04 bash -euo pipefail -s <<'DOCKER_EOF'
           export DEBIAN_FRONTEND=noninteractive
           trap 'chown -R "${HOST_UID}:${HOST_GID}" /work/dist_out /work/build_out 2>/dev/null || true' EXIT
           apt-get update
-          apt-get install -y binutils gcc python3 python3-pip python3-dev
+          apt-get install -y ca-certificates binutils gcc python3.9 python3.9-dev python3.9-venv
 
-          python3 -m pip install --upgrade pip
-          python3 -m pip install -r tcipa/tcipa_web/requirements.txt pyinstaller
+          /usr/bin/python3.9 -m venv /tmp/tcipa-build-venv
+          VENV_PY="/tmp/tcipa-build-venv/bin/python"
+          "${VENV_PY}" --version
 
-          python3 -m PyInstaller --noconfirm --clean --distpath dist_out --workpath build_out tcipa/tcipa_web/packaging/tcipa_web.spec
+          "${VENV_PY}" -m pip install --upgrade pip
+          "${VENV_PY}" -m pip install -r tcipa/tcipa_web/requirements.txt pyinstaller
+
+          "${VENV_PY}" -m PyInstaller --noconfirm --clean --distpath dist_out --workpath build_out tcipa/tcipa_web/packaging/tcipa_web.spec
+          "${VENV_PY}" - <<'PY'
+          import pathlib, re, subprocess
+          # Verify all produced ELF binaries only require GLIBC <= 2.31 (Ubuntu 20.04+ / Debian 11+)
+          internal = pathlib.Path("dist_out/TCIPA-Web/_internal")
+          max_seen = (0, 0)
+          elf_count = 0
+          for p in [pathlib.Path("dist_out/TCIPA-Web/TCIPA-Web"), *internal.rglob("*")]:
+              if not p.is_file() or p.is_symlink():
+                  continue
+              with p.open("rb") as f:
+                  if f.read(4) != b"\x7fELF":
+                      continue
+              elf_count += 1
+              syms = subprocess.check_output(["readelf", "-W", "--dyn-syms", str(p)], text=True, stderr=subprocess.DEVNULL)
+              vers = sorted(
+                  {tuple(int(x) for x in v.split(".")) for v in re.findall(r"GLIBC_([0-9]+(?:\.[0-9]+)*)", syms)}
+              )
+              if vers:
+                  assert vers[-1] <= (2, 31), f"{p}: GLIBC symbol {vers[-1]} exceeds 2.31"
+                  if vers[-1] > max_seen:
+                      max_seen = vers[-1]
+          print(f"GLIBC ABI OK across {elf_count} arm64 ELF files (max_glibc={max_seen})")
+          PY
           cp tcipa/tcipa_web/packaging/install_udev_rules.sh dist_out/TCIPA-Web/
           cp tcipa/tcipa_web/packaging/README_RELEASE.md dist_out/TCIPA-Web/
           chmod +x dist_out/TCIPA-Web/TCIPA-Web dist_out/TCIPA-Web/install_udev_rules.sh
@@ -236,7 +294,7 @@ jobs:
           ./dist_out/TCIPA-Web/TCIPA-Web --no-browser --port 18998 --data-dir "${SMOKE_DIR}/data" --config-file "${SMOKE_DIR}/config.ini" &
           SERVER_PID=$!
           (
-          python3 - <<'PY'
+          "${VENV_PY}" - <<'PY'
           import json, os, pathlib, re, time, urllib.error, urllib.request
 
           def api(path, method="GET", body=None):

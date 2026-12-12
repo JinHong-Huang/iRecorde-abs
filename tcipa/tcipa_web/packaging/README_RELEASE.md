@@ -9,7 +9,7 @@
 2. 程序会自动查找空闲端口（默认从 `18090` 起）并打开默认浏览器进入实验设置页。
 3. 配置与实验结果统一保存在程序同级专属目录 **`user_data/`** 中：实验原始文件按被试和小时自动分目录保存至 `user_data/data/<编号>_<姓名>/<YYYY-MM-DD_HHh>/`（如 `user_data/data/P001_张三/2026-12-04_15h/`），配置文件保存至 `user_data/config.ini`。更新软件时保留或复制 `user_data/` 文件夹即可完整保留历史数据与配置。
 
-### Linux (amd64 / arm64, Ubuntu 22.04+ / Debian 12+ / Fedora / Rocky / openEuler / Kylin)
+### Linux (amd64 / arm64, Ubuntu 20.04+ / Debian 11+ / Fedora / Rocky / openEuler / Kylin)
 - **方式一：系统安装包（推荐，自动配置 `tcipa-web` 命令、桌面图标与 TriggerBox 串口 udev 权限）**
   - **Debian / Ubuntu / UOS / 麒麟（`.deb`）**：
     ```bash
