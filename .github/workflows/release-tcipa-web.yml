@@ -6,13 +6,54 @@ on:
       - "v*"
       - "tcipa-v*"
   workflow_dispatch:
+    inputs:
+      build_linux_amd64:
+        description: "Build TCIPA Linux amd64 (Ubuntu 20.04+ / Debian 11+)"
+        type: boolean
+        default: true
+      build_windows_amd64:
+        description: "Build TCIPA Windows amd64"
+        type: boolean
+        default: true
+      build_linux_arm64:
+        description: "Build TCIPA Linux arm64 (Ubuntu 20.04+ / Debian 11+)"
+        type: boolean
+        default: false
+      build_linux_loong64:
+        description: "Build TCIPA Linux loong64 (LoongArch New World)"
+        type: boolean
+        default: false
+      build_linux_loongarch64:
+        description: "Build TCIPA Linux loongarch64 (LoongArch Old World)"
+        type: boolean
+        default: false
+      build_kylin_loongarch64_bundle:
+        description: "Build TCIPA Kylin V10 / Old-World LoongArch64 Bundle"
+        type: boolean
+        default: false
+      release_tag:
+        description: "Optional: attach artifacts to an existing GitHub Release tag (e.g. v0.1.158); leave empty to keep as workflow artifacts only"
+        type: string
+        required: false
+        default: ""
 
 permissions:
   contents: write
 
+env:
+  PKG_VERSION: ${{ inputs.release_tag || github.ref_name }}
+
 jobs:
   build-frontend:
     name: Build TCIPA Vue 3 Frontend
+    if: >-
+      github.event_name != 'workflow_dispatch' ||
+      inputs.build_linux_amd64 ||
+      inputs.build_windows_amd64 ||
+      inputs.build_linux_arm64 ||
+      inputs.build_linux_loong64 ||
+      inputs.build_linux_loongarch64 ||
+      inputs.build_kylin_loongarch64_bundle
     runs-on: ubuntu-22.04
     steps:
       - name: Checkout repository
@@ -39,6 +80,7 @@ jobs:
   build-linux-amd64:
     name: Build TCIPA Linux amd64 (Ubuntu 20.04+ / Debian 11+)
     needs: build-frontend
+    if: github.event_name != 'workflow_dispatch' || inputs.build_linux_amd64
     runs-on: ubuntu-22.04
     steps:
       - name: Checkout repository
@@ -180,7 +222,7 @@ jobs:
             --arch amd64 \
             --dist-dir dist_out/TCIPA-Web \
             --out-dir release_assets \
-            --version "${GITHUB_REF_NAME}"
+            --version "${PKG_VERSION}"
           dpkg-deb --info release_assets/TCIPA-Web-linux-amd64.deb
           rpm -qip release_assets/TCIPA-Web-linux-amd64.rpm
 
@@ -225,6 +267,7 @@ jobs:
   build-linux-arm64:
     name: Build TCIPA Linux arm64 (Ubuntu 20.04+ / Debian 11+)
     needs: build-frontend
+    if: github.event_name == 'workflow_dispatch' && inputs.build_linux_arm64
     runs-on: ubuntu-22.04
     steps:
       - name: Checkout repository
@@ -371,7 +414,7 @@ jobs:
             --arch arm64 \
             --dist-dir dist_out/TCIPA-Web \
             --out-dir release_assets \
-            --version "${GITHUB_REF_NAME}"
+            --version "${PKG_VERSION}"
           dpkg-deb --info release_assets/TCIPA-Web-linux-arm64.deb | grep -q "Architecture: arm64"
           rpm -qip release_assets/TCIPA-Web-linux-arm64.rpm | grep -q "aarch64"
 
@@ -387,6 +430,7 @@ jobs:
   build-linux-loong64:
     name: Build TCIPA Linux loong64 (LoongArch New World - Debian/Loongnix 25)
     needs: build-frontend
+    if: github.event_name == 'workflow_dispatch' && inputs.build_linux_loong64
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -526,7 +570,7 @@ jobs:
             --arch loong64 \
             --dist-dir dist_out/TCIPA-Web \
             --out-dir release_assets \
-            --version "${GITHUB_REF_NAME}"
+            --version "${PKG_VERSION}"
           dpkg-deb --info release_assets/TCIPA-Web-linux-loong64.deb | grep -q "Architecture: loong64"
           rpm -qip release_assets/TCIPA-Web-linux-loong64.rpm | grep -q "loongarch64"
 
@@ -542,6 +586,7 @@ jobs:
   build-linux-loongarch64:
     name: Build TCIPA Linux loongarch64 (LoongArch Old World - Kylin V10 / UOS 20 / Loongnix 20)
     needs: build-frontend
+    if: github.event_name == 'workflow_dispatch' && inputs.build_linux_loongarch64
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -755,7 +800,7 @@ jobs:
             --arch loongarch64 \
             --dist-dir dist_out/TCIPA-Web \
             --out-dir release_assets \
-            --version "${GITHUB_REF_NAME}"
+            --version "${PKG_VERSION}"
           dpkg-deb --info release_assets/TCIPA-Web-linux-loongarch64.deb | grep -q "Architecture: loongarch64"
           rpm -qip release_assets/TCIPA-Web-linux-loongarch64.rpm | grep -q "loongarch64"
 
@@ -771,6 +816,7 @@ jobs:
   build-kylin-loongarch64-bundle:
     name: Build TCIPA Kylin V10 / Old-World LoongArch64 Bundle (Prebuilt Frontend)
     needs: build-frontend
+    if: github.event_name == 'workflow_dispatch' && inputs.build_kylin_loongarch64_bundle
     runs-on: ubuntu-22.04
     steps:
       - name: Checkout repository
@@ -805,6 +851,7 @@ jobs:
   build-windows-amd64:
     name: Build TCIPA Windows amd64
     needs: build-frontend
+    if: github.event_name != 'workflow_dispatch' || inputs.build_windows_amd64
     runs-on: windows-latest
     steps:
       - name: Checkout repository
@@ -913,38 +960,35 @@ jobs:
   release:
     name: Create TCIPA Web GitHub Release
     needs: [build-linux-amd64, build-linux-arm64, build-linux-loong64, build-linux-loongarch64, build-kylin-loongarch64-bundle, build-windows-amd64]
-    if: startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/tags/tcipa-v')
+    if: >-
+      always() &&
+      !contains(needs.*.result, 'failure') &&
+      !contains(needs.*.result, 'cancelled') &&
+      contains(needs.*.result, 'success') &&
+      (startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/tags/tcipa-v') || (github.event_name == 'workflow_dispatch' && inputs.release_tag != ''))
     runs-on: ubuntu-22.04
     steps:
       - name: Download release archives
         uses: actions/download-artifact@v4
         with:
+          pattern: tcipa-release-*
           path: artifacts
           merge-multiple: true
 
       - name: Generate SHA256 checksums
         working-directory: artifacts
         run: |
-          sha256sum TCIPA-Web-* > SHA256SUMS-TCIPA-Web.txt
-          cat SHA256SUMS-TCIPA-Web.txt
+          if [ "${{ github.event_name }}" != "workflow_dispatch" ]; then
+            sha256sum TCIPA-Web-* > SHA256SUMS-TCIPA-Web.txt
+            cat SHA256SUMS-TCIPA-Web.txt
+          else
+            sha256sum TCIPA-Web-*
+          fi
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          generate_release_notes: true
+          tag_name: ${{ inputs.release_tag || github.ref_name }}
+          generate_release_notes: ${{ github.event_name != 'workflow_dispatch' }}
           files: |
-            artifacts/TCIPA-Web-linux-amd64.tar.gz
-            artifacts/TCIPA-Web-linux-amd64.deb
-            artifacts/TCIPA-Web-linux-amd64.rpm
-            artifacts/TCIPA-Web-linux-arm64.tar.gz
-            artifacts/TCIPA-Web-linux-arm64.deb
-            artifacts/TCIPA-Web-linux-arm64.rpm
-            artifacts/TCIPA-Web-linux-loong64.tar.gz
-            artifacts/TCIPA-Web-linux-loong64.deb
-            artifacts/TCIPA-Web-linux-loong64.rpm
-            artifacts/TCIPA-Web-linux-loongarch64.tar.gz
-            artifacts/TCIPA-Web-linux-loongarch64.deb
-            artifacts/TCIPA-Web-linux-loongarch64.rpm
-            artifacts/TCIPA-Web-kylin-loongarch64-bundle.tar.gz
-            artifacts/TCIPA-Web-windows-amd64.zip
-            artifacts/SHA256SUMS-TCIPA-Web.txt
+            artifacts/*
